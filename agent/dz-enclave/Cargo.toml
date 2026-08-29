@@ -1,0 +1,24 @@
+[package]
+name = "dz-enclave"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The single custom component running in the enclave: attest + serve + drive
+# gVisor. Everything else at runtime is reused upstream code — busybox (kernel
+# ops) and FPF's runsc + Dangerzone image (document processing).
+
+[dependencies]
+dz-common = { path = "../dz-common" }
+tiny_http = "0.12"
+sev = { version = "8", default-features = false, features = ["snp"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+sha2 = { workspace = true }
+flate2 = "1"
+libc = "0.2"
+
+[[bin]]
+name = "dz-enclave"
+path = "src/main.rs"

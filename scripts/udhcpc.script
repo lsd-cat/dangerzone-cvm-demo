@@ -1,0 +1,16 @@
+#!/bin/busybox sh
+# udhcpc event script: configure eth0 from the DHCP lease.
+case "$1" in
+    deconfig)
+        /bin/busybox ip addr flush dev "$interface"
+        ;;
+    bound|renew)
+        /bin/busybox ip addr flush dev "$interface"
+        /bin/busybox ip addr add "$ip/${mask:-24}" dev "$interface"
+        if [ -n "$router" ]; then
+            gw="${router%% *}"
+            /bin/busybox ip route replace default via "$gw" dev "$interface"
+        fi
+        ;;
+esac
+exit 0
