@@ -10,7 +10,7 @@ license.workspace = true
 
 [dependencies]
 dz-common = { path = "../dz-common" }
-tiny_http = "0.12"
+tiny_http = { version = "0.12", features = ["ssl-rustls"] }
 sev = { version = "8", default-features = false, features = ["snp"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -18,6 +18,9 @@ anyhow = { workspace = true }
 sha2 = { workspace = true }
 flate2 = "1"
 libc = "0.2"
+instant-acme = { version = "0.8.6", default-features = false, features = ["ring", "hyper-rustls", "rcgen"] }
+tokio = { version = "1", features = ["rt", "time"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [[bin]]
 name = "dz-enclave"

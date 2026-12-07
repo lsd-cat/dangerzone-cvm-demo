@@ -1,0 +1,71 @@
+# Reproducibly build the enclave images and publish them as a release named
+# after the prod UKI's sha256. Anyone can rebuild locally and compare:
+#   nix build .#uki-v2-prod && sha256sum result/dz-enclave-v2-prod.efi
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space (the Dangerzone image unpacks to several GB)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache && df -h /
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+
+      - name: Build prod and debug UKIs
+        run: |
+          nix build .#uki-v2-prod -o prod
+          nix build .#uki-v2-debug -o debug
+
+      - name: Measurements
+        run: |
+          {
+            echo "Expected SEV-SNP launch measurements (Onidel OVMF, pinned in nix/measure.nix)."
+            echo "Onidel Premium VPS = EPYC-Milan. (The pinned sev-snp-measure has no EPYC-Turin model.)"
+            echo
+            for type in EPYC-Milan; do
+              for n in 1 2 4 6 8 12 16; do
+                nix run .#measure -- "$n" "$type" \
+                  | awk -v t="$type" -v n="$n" '/^== /{v=$2} /launch measurement/{print t, n "vCPU", v, $NF}'
+              done
+            done
+          } > measurements.txt
+          cat measurements.txt
+
+      - name: Collect assets
+        run: |
+          mkdir out
+          cp prod/dz-enclave-v2-prod.efi debug/dz-enclave-v2-debug.efi prod/serve/*.cpio.zst debug/serve/*.cpio.zst measurements.txt out/
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          echo "TAG=uki-$(sha256sum out/dz-enclave-v2-prod.efi | cut -c1-16)" >> "$GITHUB_ENV"
+
+      - name: Publish release (skipped if this exact image was already released)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG already released: same bytes as an earlier commit"; exit 0
+          fi
+          {
+            echo "Reproducible build of \`${GITHUB_SHA}\`."
+            echo
+            echo '```'
+            cat out/SHA256SUMS
+            echo '```'
+            echo
+            echo '```'
+            cat out/measurements.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md

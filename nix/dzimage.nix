@@ -8,12 +8,13 @@
 { pkgs, lib }:
 
 let
-  imageDigest = "sha256:711f973c7ab0d2bc27e0a8783a550608a6f0fd1c5c8fa30b730b54b4ea96c987";
+  # Signed release 20261202-1.1.0-28-g46e3c53 (cosign + Rekor, see web/dz-image.json).
+  imageDigest = "sha256:b83d6a231526f0c68d234131b559644876e0bd0602fee825f5e07baee156cfa2";
 
   pulled = pkgs.dockerTools.pullImage {
     imageName = "ghcr.io/freedomofpress/dangerzone/v1";
     inherit imageDigest;
-    sha256 = "sha256-L589UAjUKlvWEdclJG7JmPFy5EmMpDK3Tx5nEXYCPtg=";
+    sha256 = "sha256-g1Pbrtvl5RsDMm8NR9+BjoxK3RaRDichu3z2K5I0+1I=";
     os = "linux";
     arch = "amd64";
   };

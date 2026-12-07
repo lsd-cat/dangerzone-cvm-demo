@@ -3,6 +3,9 @@
 # Packed as a deterministic zstd cpio, hash-pinned by the stage-1 UKI cmdline.
 { pkgs, lib, variant, dzEnclave, dzimage }:
 
+# The signature bundle the web client shows must be for the image we ship.
+assert (builtins.fromJSON (builtins.readFile ../web/dz-image.json)).digest == dzimage.imageDigest;
+
 let
   # Must be static: these run inside the official Debian rootfs, where nix
   # store paths (and nix's dynamic loader) do not exist.
@@ -27,6 +30,12 @@ pkgs.runCommand "dz-stage2-v2-${variant}"
   # down the VM (the kernel panics if PID 1 dies).
   install -m0755 ${../scripts/init-stage2-shell.sh} root/init
   cp ${dzEnclave}/bin/dz-enclave root/dzbin/dz-enclave
+  # Root for the in-enclave ACME client: instant-acme trusts exactly one PEM
+  # cert, and the Let's Encrypt API chains to ISRG Root X1.
+  cp ${../scripts/isrg-root-x1.pem} root/dzbin/isrg-root-x1.pem
+  # Web client + the signed image's cosign/Rekor bundle, served from /web.
+  cp -r ${../web} root/web
+  chmod -R u+w root/web
 
   # busybox: the only reused tool we add (kernel ops); applets by name.
   cp ${busybox}/bin/busybox root/dzbin/busybox

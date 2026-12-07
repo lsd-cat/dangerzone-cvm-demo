@@ -1,6 +1,7 @@
 //! Stage 2: attestation-bound HPKE endpoint that drives FPF's gVisor sandbox.
 //!
 //! API (behind the operator's reverse proxy):
+//!   GET /             -> web client (static files from /web, in the image)
 //!   GET /health       -> "ok"
 //!   GET /attestation  -> AttestationResponse JSON (report + pubkey + certs)
 //!   PUT /convert      -> HPKE envelope in (document), HPKE envelope out
@@ -15,25 +16,35 @@ use anyhow::{anyhow, bail, Context, Result};
 use dz_common as dz;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::sys;
+use crate::{acme, endorse, sys};
 
 const MAX_BODY: usize = 256 * 1024 * 1024;
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-const WORKERS: usize = 4;
+// Conversions queue on convert_lock; extra workers keep the page and
+// /attestation responsive while requests wait their turn.
+const WORKERS: usize = 16;
+const WEB_DIR: &str = "/web";
 const BUNDLE: &str = "/home/dangerzone/dangerzone-image";
 
 struct State {
     sk: dz::PrivateKey,
-    attestation_json: String,
+    att: dz::AttestationResponse,
+    // Filled by a background fetch from AMD KDS when the host supplied none.
+    endorsements: Mutex<Vec<dz::CertEntry>>,
     convert_lock: Mutex<()>,
     // Single-use latch: the reply key of the first document this boot accepts.
     // Later requests with a different reply key are refused, so one boot serves
     // one client — a malicious document can't have the enclave reused for a
     // second victim.
     served_key: Mutex<Option<Vec<u8>>>,
+    single_use: bool,
+    web: HashMap<String, (Vec<u8>, &'static str)>,
+    acme_tokens: acme::Tokens,
+    domain: Option<String>,
 }
 
 pub fn run() -> Result<()> {
@@ -44,6 +55,11 @@ pub fn run() -> Result<()> {
 
     let variant = sys::cmdline_value("dz.variant=").unwrap_or_else(|| "prod".into());
     let allow_insecure = sys::cmdline_value("dz.allow_insecure=").as_deref() == Some("1");
+    // Measured knobs: dz.domain= enables HTTPS (Let's Encrypt) for the web
+    // client; dz.single_use=0 lets one boot serve many clients in turn.
+    let domain = sys::cmdline_value("dz.domain=");
+    let acme_staging = sys::cmdline_value("dz.acme.staging=").as_deref() == Some("1");
+    let single_use = sys::cmdline_value("dz.single_use=").as_deref() != Some("0");
 
     // Debug image: start dropbear for operator access (key baked in at build).
     if variant == "debug" && std::path::Path::new("/dzbin/dropbear-real").exists() {
@@ -79,43 +95,155 @@ pub fn run() -> Result<()> {
 
     let state = Arc::new(State {
         sk,
-        attestation_json: serde_json::to_string(&att)?,
+        endorsements: Mutex::new(att.certs.clone()),
+        att,
         convert_lock: Mutex::new(()),
         served_key: Mutex::new(None),
+        single_use,
+        web: load_web(WEB_DIR),
+        acme_tokens: Mutex::new(HashMap::new()),
+        domain: domain.clone(),
     });
 
-    let server = Arc::new(
-        tiny_http::Server::http("0.0.0.0:8080").map_err(|e| anyhow!("bind :8080: {e}"))?,
-    );
-    sys::log_remote("stage2: listening on :8080");
+    if state.endorsements.lock().unwrap().is_empty() && !report.is_empty() {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || loop {
+            // Refetch every 6 h so the served CRL stays current.
+            let wait = match endorse::fetch(&report) {
+                Ok(certs) => {
+                    *state.endorsements.lock().unwrap() = certs;
+                    sys::log_remote("stage2: AMD endorsements fetched from KDS");
+                    6 * 3600
+                }
+                Err(e) => {
+                    sys::log_remote(&format!("endorsements: {e:#}; retrying in 60 s"));
+                    60
+                }
+            };
+            std::thread::sleep(Duration::from_secs(wait));
+        });
+    }
 
     let mut handles = Vec::new();
-    for _ in 0..WORKERS {
-        let server = Arc::clone(&server);
+    let plain = tiny_http::Server::http("0.0.0.0:8080").map_err(|e| anyhow!("bind :8080: {e}"))?;
+    handles.extend(spawn_workers(plain, &state, false));
+    sys::log_remote(&format!("stage2: listening on :8080 (single_use={single_use})"));
+
+    if let Some(domain) = domain {
+        // :80 answers ACME HTTP-01 and redirects everything else to HTTPS.
+        let http = tiny_http::Server::http("0.0.0.0:80").map_err(|e| anyhow!("bind :80: {e}"))?;
+        handles.extend(spawn_workers(http, &state, true));
         let state = Arc::clone(&state);
-        handles.push(std::thread::spawn(move || loop {
-            if let Ok(req) = server.recv() {
-                handle(req, &state);
+        handles.push(std::thread::spawn(move || {
+            // Retry until DNS points here; LE allows 5 failed validations/hour.
+            let (chain, key) = loop {
+                match acme::obtain(&domain, acme_staging, &state.acme_tokens) {
+                    Ok(c) => break c,
+                    Err(e) => sys::log_remote(&format!("acme: {e:#}; retrying in 15 min")),
+                }
+                std::thread::sleep(Duration::from_secs(15 * 60));
+            };
+            let ssl = tiny_http::SslConfig { certificate: chain.into_bytes(), private_key: key.into_bytes() };
+            match tiny_http::Server::https("0.0.0.0:443", ssl) {
+                Ok(s) => {
+                    sys::log_remote(&format!("stage2: HTTPS on :443 for {domain} (staging={acme_staging})"));
+                    for h in spawn_workers(s, &state, false) {
+                        let _ = h.join();
+                    }
+                }
+                Err(e) => sys::log_remote(&format!("bind :443: {e}")),
             }
         }));
     }
+
     for h in handles {
         let _ = h.join();
     }
     Ok(())
 }
 
-fn handle(mut req: tiny_http::Request, state: &State) {
+fn spawn_workers(server: tiny_http::Server, state: &Arc<State>, port80: bool) -> Vec<std::thread::JoinHandle<()>> {
+    let server = Arc::new(server);
+    (0..WORKERS)
+        .map(|_| {
+            let server = Arc::clone(&server);
+            let state = Arc::clone(state);
+            std::thread::spawn(move || loop {
+                if let Ok(req) = server.recv() {
+                    handle(req, &state, port80);
+                }
+            })
+        })
+        .collect()
+}
+
+/// Read the web client into memory once; only these exact paths are served.
+fn load_web(dir: &str) -> HashMap<String, (Vec<u8>, &'static str)> {
+    fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut HashMap<String, (Vec<u8>, &'static str)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if let Ok(data) = std::fs::read(&p) {
+                let ct = match p.extension().and_then(|x| x.to_str()) {
+                    Some("html") => "text/html; charset=utf-8",
+                    Some("js") => "text/javascript; charset=utf-8",
+                    Some("css") => "text/css; charset=utf-8",
+                    Some("json") => "application/json",
+                    Some("svg") => "image/svg+xml",
+                    _ => "application/octet-stream",
+                };
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+                out.insert(format!("/{rel}"), (data, ct));
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(std::path::Path::new(dir), std::path::Path::new(dir), &mut out);
+    if let Some(index) = out.get("/index.html").cloned() {
+        out.insert("/".into(), index);
+    }
+    out
+}
+
+fn handle(mut req: tiny_http::Request, state: &State, port80: bool) {
     use tiny_http::{Header, Method, Response};
     let octet = Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap();
     let json = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap();
 
-    match (req.method().clone(), req.url()) {
+    // Plain :80 only serves ACME challenges and a redirect to HTTPS.
+    if port80 {
+        let url = req.url().to_owned();
+        let token = url.strip_prefix("/.well-known/acme-challenge/");
+        let auth = token.and_then(|t| state.acme_tokens.lock().unwrap().get(t).cloned());
+        let _ = match (auth, &state.domain) {
+            (Some(a), _) => req.respond(Response::from_string(a)),
+            (None, Some(d)) => req.respond(
+                Response::empty(301)
+                    .with_header(Header::from_bytes(&b"Location"[..], format!("https://{d}/").as_bytes()).unwrap()),
+            ),
+            (None, None) => req.respond(Response::empty(404)),
+        };
+        return;
+    }
+
+    let path = req.url().split('?').next().unwrap_or("").to_owned();
+    match (req.method().clone(), path.as_str()) {
+        (Method::Get, p) if state.web.contains_key(p) => {
+            let (body, ct) = &state.web[p];
+            let r = Response::from_data(body.clone())
+                .with_header(Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()).unwrap())
+                .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap());
+            let _ = req.respond(r);
+        }
         (Method::Get, "/health") => {
             let _ = req.respond(Response::from_string("ok"));
         }
         (Method::Get, "/attestation") => {
-            let r = Response::from_string(state.attestation_json.clone()).with_header(json);
+            let mut att = state.att.clone();
+            att.certs = state.endorsements.lock().unwrap().clone();
+            let r = Response::from_string(serde_json::to_string(&att).unwrap()).with_header(json);
             let _ = req.respond(r);
         }
         (Method::Put | Method::Post, "/convert") => match convert(&mut req, state) {
@@ -162,7 +290,7 @@ fn convert(req: &mut tiny_http::Request, state: &State) -> Result<Vec<u8>> {
     // same key may retry; a different key is refused. Set on accept (before the
     // document is processed), so a boot that touches one document never serves
     // another client.
-    {
+    if state.single_use {
         let mut served = state.served_key.lock().unwrap();
         match served.as_deref() {
             Some(k) if k == reply_pk => {}
@@ -342,7 +470,7 @@ fn write_oci_config() -> Result<()> {
 fn snp_report(report_data: [u8; 64]) -> Result<(Vec<u8>, Vec<dz::CertEntry>)> {
     use sev::firmware::guest::Firmware;
     let mut fw = Firmware::open().context("open /dev/sev-guest")?;
-    match fw.get_ext_report(None, Some(report_data), None) {
+    match fw.get_ext_report(None, Some(report_data), Some(0)) {
         Ok((raw, certs)) => {
             let mut out = Vec::new();
             if let Some(certs) = certs {
@@ -355,7 +483,7 @@ fn snp_report(report_data: [u8; 64]) -> Result<(Vec<u8>, Vec<dz::CertEntry>)> {
             }
             Ok((raw, out))
         }
-        Err(_) => Ok((fw.get_report(None, Some(report_data), None).context("SNP_GET_REPORT")?, Vec::new())),
+        Err(_) => Ok((fw.get_report(None, Some(report_data), Some(0)).context("SNP_GET_REPORT")?, Vec::new())),
     }
 }
 

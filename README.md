@@ -1,4 +1,6 @@
-# dz-snp-enclave
+# dangerzone-cvm-demo
+
+Demo of [Dangerzone](https://github.com/freedomofpress/dangerzone) in an AMD SEV-SNP confidential VM with a browser client that verifies the VM before sending anything. Built on dz-snp-enclave:
 
 A reproducible **Unified Kernel Image (UKI)** that runs the
 [Dangerzone](https://github.com/freedomofpress/dangerzone) document sanitizer
@@ -91,6 +93,27 @@ dz-client convert --url https://proxy.example --measurement <hex> \
 `REPORT_DATA` binds the served pubkey; the measurement matches; guest policy
 forbids debugging; and the signature chains VCEK → ASK → ARK to the AMD root.
 
+## Web client
+
+With `dz.domain=` on the measured cmdline (`deploy-cmdline.txt`), the enclave gets a Let's Encrypt certificate at boot (HTTP-01 on :80, key only in RAM) and serves `web/` on :443. The page:
+
+- appraises the SEV-SNP report with [snpverify](https://github.com/lsd-cat/snpverify) (vendored in `web/snpverify/`): AMD chain to the pinned root, CRL, guest policy, VMPL 0, launch measurement (expected value from the link, `#m=<hex>`), and REPORT_DATA binding of the HPKE key. The VM fetches its VCEK/ASK/ARK/CRL from AMD KDS and serves them; the browser trusts only the AMD root.
+- verifies the Dangerzone image: FPF's cosign signature over the pinned digest, the Rekor entry and its signed entry timestamp, and the live entry's inclusion proof against a signed checkpoint (`web/dz-image.json`, which the build asserts matches `nix/dzimage.nix`).
+- encrypts the document with HPKE (`web/hpke.js`, RFC 9180 on WebCrypto), shows the ciphertext the network sees, decrypts the pixels and rebuilds the PDF locally.
+
+`dz.single_use=0` lets one boot serve many clients; conversions are serialized by the enclave.
+
+Tests: `node tests/hpke.test.mjs <hpke-crate>/test-vectors/origrfc-*.json`, `node tests/sigstore.test.mjs`; `tests/preview.mjs` serves `web/` against any running enclave.
+
+## Releases
+
+`.github/workflows/release.yml` builds both UKIs on every push to `main` and publishes a release tagged `uki-<first 16 hex of the prod UKI sha256>` with the UKIs, stage-2 images, `SHA256SUMS` and `measurements.txt`. Rebuild locally and compare:
+
+```sh
+nix build .#uki-v2-prod && sha256sum result/dz-enclave-v2-prod.efi
+nix run .#measure -- 4 EPYC-Milan
+```
+
 ## Layout
 
 ```
@@ -99,4 +122,6 @@ nix/        flake + derivations: kernel, agent, image, stage1/stage2, measure
 agent/      Rust workspace: dz-enclave (server), dz-client, dz-common (wire format)
 scripts/    PID-1 init scripts, udhcpc hook, OCI image flattener
 debug/      authorized_keys for the debug image's ssh
+web/        browser client (served by the enclave)
+tests/      node tests for the web client
 ```

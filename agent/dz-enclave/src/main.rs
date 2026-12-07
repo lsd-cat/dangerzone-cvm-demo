@@ -11,6 +11,8 @@
 //! against the measured cmdline, unpack, switch_root) is done entirely by
 //! busybox in scripts/init-stage1.sh — there is no Rust in stage 1.
 
+mod acme;
+mod endorse;
 mod serve;
 mod sys;
 

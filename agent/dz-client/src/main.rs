@@ -136,7 +136,7 @@ fn gather_certs(
     let mut ark = None;
     let mut ask = None;
     let mut vcek = None;
-    for c in &att.certs {
+    for c in att.certs.iter().filter(|c| matches!(c.kind.as_str(), "ARK" | "ASK" | "VCEK")) {
         let der = dz::unb64(&c.der_b64)?;
         let cert = Certificate::from_der(&der).map_err(|e| anyhow!("bad cert from host: {e}"))?;
         match c.kind.as_str() {
