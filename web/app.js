@@ -31,8 +31,9 @@ function row(group, title) {
 const expected = new URLSearchParams(location.hash.slice(1)).get('m');
 let session = null; // { enclavePk }, set only once every gating check passed
 let candidate = null;
-let boundDigest; // the image digest bound in REPORT_DATA, once the report checks out
-const bound = new Promise((r) => { boundDigest = r; });
+let resolveImage; // resolves to att.dangerzone_image once the report verifies, else null
+const verifiedImage = new Promise((r) => { resolveImage = r; });
+let boundImageDigest = null; // att.image_digest, the value hashed into REPORT_DATA
 
 async function verify() {
   const fetchRow = row('g-hw', 'Attestation report from the VM');
@@ -45,7 +46,7 @@ async function verify() {
     a = await appraise('', expected);
   } catch (e) {
     fetchRow('bad', esc(e.message));
-    boundDigest(null);
+    resolveImage(null);
     return;
   }
   const r = a.report, ok = a.result.ok, viol = ok ? [] : a.result.violations;
@@ -68,7 +69,7 @@ async function verify() {
   const ciRow = row('g-code', "Built by this repository's CI");
   if (a.pinned) measRow(a.measurementOk ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${a.measurementOk ? 'matches the value pinned in the link' : 'DOES NOT match the value pinned in the link'} · variant <b>${esc(a.att.variant)}</b>`);
   try {
-    const { entry, predicate: pr, logIndex } = await verifyProvenance(r.measurement);
+    const { entry, predicate: pr, logIndex } = await verifyProvenance(r.measurement, a.att.build_provenance);
     const gh = `https://github.com/${REPO}`;
     ciRow('ok', `Sigstore attestation by <a href="${gh}/blob/main/.github/workflows/release.yml" target="_blank" rel="noopener">release.yml</a> on main${logIndex ? ` · Rekor index ${esc(logIndex)}` : ''}<br>commit <a href="${gh}/commit/${esc(pr.commit)}" target="_blank" rel="noopener">${esc(String(pr.commit).slice(0, 12))}</a> · release <a href="${gh}/releases/tag/${esc(pr.release)}" target="_blank" rel="noopener">${esc(pr.release)}</a> · UKI sha256 <span class="mono">${esc(short(String(pr.uki_sha256?.[entry.variant] ?? '')))}</span>`, { gate: !a.pinned });
     if (!a.pinned) measRow(entry.variant === 'prod' ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${entry.variant === 'prod' ? 'matches' : 'is a DEBUG build (ssh access), not'} the measurement CI attested for ${esc(entry.cpu)}, ${esc(entry.vcpus)} vCPU`);
@@ -78,7 +79,8 @@ async function verify() {
   }
 
   bindRow(a.bindingOk ? 'ok' : 'bad', `REPORT_DATA = SHA-512("dz-snp-enclave/v3/report-data" ‖ key ‖ image digest)<br>HPKE key <span class="mono">${short(hex(a.enclavePk))}</span> · ${esc(a.att.hpke_suite)}`);
-  boundDigest(a.bindingOk && a.result.ok !== false ? a.att.image_digest : null);
+  boundImageDigest = a.att.image_digest;
+  resolveImage(a.bindingOk && a.result.ok !== false ? a.att.dangerzone_image : null);
 
   candidate = { enclavePk: a.enclavePk };
 }
@@ -89,9 +91,11 @@ async function verifyDz() {
   const loadedRow = row('g-dz', 'Image loaded at boot from FPF\'s registry');
   const sigRow = row('g-dz', 'Signed by Freedom of the Press Foundation');
   const logRow = row('g-dz', 'Recorded in the Rekor transparency log');
-  const img = await (await fetch('dz-image.json', { cache: 'no-store' })).json();
-  const digest = await bound;
-  loadedRow(digest && digest === img.digest ? 'ok' : 'bad', `${esc(img.image)}:<b>${esc(img.tag)}</b><br><span class="mono">${esc(img.digest)}</span><br>${digest === img.digest ? 'is the digest bound in the AMD-signed report' : 'is NOT the digest bound in the report'}`);
+  // Resolved only when the report verified and REPORT_DATA binds att.image_digest.
+  const img = await verifiedImage;
+  if (!img) throw new Error('no verified attestation, so the loaded image is unknown');
+  const isBound = img.digest === boundImageDigest;
+  loadedRow(isBound ? 'ok' : 'bad', `${esc(img.image)}:<b>${esc(img.tag)}</b><br><span class="mono">${esc(img.digest)}</span><br>${isBound ? 'is the digest bound in the AMD-signed report' : 'is NOT the digest bound in the report'}`);
   const s = await verifyImageSignature(img);
   sigRow(s.payload.ok && s.signature.ok ? 'ok' : 'bad', `${esc(s.signature.detail)}<br>${esc(s.payload.detail)}`);
   const e = img.bundle.Payload;

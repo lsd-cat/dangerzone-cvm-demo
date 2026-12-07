@@ -3,7 +3,8 @@
 //! API (behind the operator's reverse proxy):
 //!   GET /             -> web client (static files from /web, in the image)
 //!   GET /health       -> "ok"
-//!   GET /attestation  -> AttestationResponse JSON (report + pubkey + certs)
+//!   GET /attestation  -> report + pubkey + AMD certs + Dangerzone image record
+//!                        + CI build provenance, in one JSON document
 //!   PUT /convert      -> HPKE envelope in (document), HPKE envelope out
 //!                        (compressed pixel stream: [2B pages] then per page
 //!                        [2B w][2B h][4B zlib len][zlib(RGB)], sealed to the
@@ -290,16 +291,17 @@ fn handle(mut req: tiny_http::Request, state: &State, port80: bool) {
             send(req, r, state);
         }
         (Method::Get, "/health") => send(req, Response::from_string("ok"), state),
-        (Method::Get, "/dz-image.json") => send(req, Response::from_string(state.image_record.clone()).with_header(json()), state),
+        // Everything a verifier needs in one document: the report and HPKE key,
+        // AMD's endorsements, the FPF signature record of the loaded image, and
+        // CI's Sigstore attestation of this measurement (null until fetched).
         (Method::Get, "/attestation") => {
             let mut att = state.att.clone();
             att.certs = state.endorsements.lock().unwrap().clone();
-            send(req, Response::from_string(serde_json::to_string(&att).unwrap()).with_header(json()), state);
+            let mut doc = serde_json::to_value(&att).unwrap();
+            doc["dangerzone_image"] = serde_json::from_str(&state.image_record).unwrap_or_default();
+            doc["build_provenance"] = provenance(0).and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+            send(req, Response::from_string(doc.to_string()).with_header(json()), state);
         }
-        (Method::Get, "/measurement-attestation.json") => match provenance(0) {
-            Some(b) => send(req, Response::from_string(b).with_header(json()), state),
-            None => send(req, Response::from_string("not fetched yet").with_status_code(503), state),
-        },
         (Method::Get, "/.well-known/webcat/bundle.json") => match provenance(1) {
             Some(b) => send(req, Response::from_string(b).with_header(json()), state),
             None => send(req, Response::from_string("not fetched yet").with_status_code(503), state),

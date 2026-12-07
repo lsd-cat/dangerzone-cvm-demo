@@ -13,7 +13,7 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'applic
 http.createServer(async (req, res) => {
   res.setHeader('content-security-policy', csp);
   const path = req.url.split('?')[0];
-  if (['/attestation', '/convert', '/measurement-attestation.json', '/.well-known/webcat/bundle.json'].includes(path)) {
+  if (['/attestation', '/convert', '/.well-known/webcat/bundle.json'].includes(path)) {
     const body = req.method === 'GET' ? undefined : Buffer.concat(await Array.fromAsync(req));
     const r = await fetch(upstream + path, { method: req.method, body });
     res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/octet-stream' });

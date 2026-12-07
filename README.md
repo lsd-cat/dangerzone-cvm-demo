@@ -72,8 +72,12 @@ a serial console. It has a **different measurement** — never publish it as tru
 ## API (behind your reverse proxy)
 
 - `GET /health` → `ok`
-- `GET /attestation` → JSON: `variant`, `hpke_suite`, `public_key_b64`,
-  `report_b64`, `certs`, `report_data_scheme`.
+- `GET /attestation` → one JSON document with everything a verifier needs:
+  `report_b64` (SEV-SNP report), `public_key_b64` + `hpke_suite`, `report_data_scheme`,
+  `image_digest`, `certs` (AMD VCEK/ASK/ARK/CRL from KDS), `dangerzone_image` (FPF's
+  cosign signature, payload and Rekor bundle for the loaded image, and the floor) and
+  `build_provenance` (CI's Sigstore attestation of this measurement, `null` until fetched).
+- `GET /.well-known/webcat/bundle.json` → WEBCAT bundle of this release (for the extension).
 - `PUT /convert` → raw binary (no base64). Suite
   `DHKEM(X25519,HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM`.
   - envelope (both directions): `[1B version][32B encapped key][ciphertext]`

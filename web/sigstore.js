@@ -26,7 +26,7 @@ async function ecdsaVerify(pubPem, sigDer, data) {
   return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(sigDer), data);
 }
 
-/** Checks on the shipped bundle (web/dz-image.json); each returns {ok, detail}. */
+/** Checks on the image record (attestation.dangerzone_image); each returns {ok, detail}. */
 export async function verifyImageSignature(img) {
   const payload = fromBase64(img.payload_b64);
   const p = JSON.parse(td.decode(payload));
