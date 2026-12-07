@@ -39,7 +39,8 @@ async function verify() {
   const fetchRow = row('g-hw', 'Attestation report from the VM');
   const chainRow = row('g-hw', 'Signed by this AMD chip (VCEK → ASK → ARK)');
   const policyRow = row('g-hw', 'Confidential-VM policy');
-  const measRow = row('g-code', 'Launch measurement');
+  // Both images get the same three rows: Running, Signed by, Recorded in Rekor.
+  const measRow = row('g-code', 'Running');
   const bindRow = row('g-enc', 'Encryption key belongs to this VM');
   let a;
   try {
@@ -65,17 +66,19 @@ async function verify() {
     : policyRow(chainBad.length ? 'bad' : 'ok', `debug ${gp.debug ? 'ALLOWED' : 'off'} · migration agent ${gp.migrateMa ? 'allowed' : 'off'} · SMT ${gp.smt ? 'allowed' : 'off'} · runs at VMPL ${r.vmpl}`);
 
   const m = hex(r.measurement);
-  // Expected measurement: the release workflow's Sigstore attestation, or a manual #m= pin.
-  const ciRow = row('g-code', "Built by this repository's CI");
-  if (a.pinned) measRow(a.measurementOk ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${a.measurementOk ? 'matches the value pinned in the link' : 'DOES NOT match the value pinned in the link'} · variant <b>${esc(a.att.variant)}</b>`);
+  const ciRow = row('g-code', "Signed by this repository's release workflow");
+  const ciLogRow = row('g-code', 'Recorded in the Rekor transparency log');
+  if (a.pinned) measRow(a.measurementOk ? 'ok' : 'bad', `launch measurement <span class="mono">${m}</span><br>${a.measurementOk ? 'matches the value pinned in the link' : 'DOES NOT match the value pinned in the link'} · variant <b>${esc(a.att.variant)}</b>`);
   try {
-    const { entry, predicate: pr, logIndex } = await verifyProvenance(r.measurement, a.att.build_provenance);
+    const { entry, predicate: pr, log } = await verifyProvenance(r.measurement, a.att.build_provenance);
     const gh = `https://github.com/${REPO}`;
-    ciRow('ok', `Sigstore attestation by <a href="${gh}/blob/main/.github/workflows/release.yml" target="_blank" rel="noopener">release.yml</a> on main${logIndex ? ` · Rekor index ${esc(logIndex)}` : ''}<br>commit <a href="${gh}/commit/${esc(pr.commit)}" target="_blank" rel="noopener">${esc(String(pr.commit).slice(0, 12))}</a> · release <a href="${gh}/releases/tag/${esc(pr.release)}" target="_blank" rel="noopener">${esc(pr.release)}</a> · UKI sha256 <span class="mono">${esc(short(String(pr.uki_sha256?.[entry.variant] ?? '')))}</span>`, { gate: !a.pinned });
-    if (!a.pinned) measRow(entry.variant === 'prod' ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${entry.variant === 'prod' ? 'matches' : 'is a DEBUG build (ssh access), not'} the measurement CI attested for ${esc(entry.cpu)}, ${esc(entry.vcpus)} vCPU`);
+    if (!a.pinned) measRow(entry.variant === 'prod' ? 'ok' : 'bad', `launch measurement <span class="mono">${m}</span><br>${entry.variant === 'prod' ? 'is' : 'is a DEBUG build (ssh access), not'} the prod build attested for ${esc(entry.cpu)}, ${esc(entry.vcpus)} vCPU · UKI sha256 <span class="mono">${esc(short(String(pr.uki_sha256?.[entry.variant] ?? '')))}</span>`);
+    ciRow('ok', `Sigstore keyless, GitHub identity <a href="${gh}/blob/main/.github/workflows/release.yml" target="_blank" rel="noopener">release.yml</a> on main<br>commit <a href="${gh}/commit/${esc(pr.commit)}" target="_blank" rel="noopener">${esc(String(pr.commit).slice(0, 12))}</a> · release <a href="${gh}/releases/tag/${esc(pr.release)}" target="_blank" rel="noopener">${esc(pr.release)}</a> · reproducible: <code>nix build .#uki-v2-prod</code>`, { gate: !a.pinned });
+    ciLogRow('ok', `${esc(log.origin)} · log index <b>${esc(log.index)}</b>${log.time ? ` · ${esc(log.time)}` : ''}<br>Merkle inclusion proof verified, tree head signed by the log${log.treeSize ? `, size ${esc(log.treeSize)}` : ''}`, { gate: !a.pinned });
   } catch (e) {
     ciRow(a.pinned ? 'warn' : 'bad', esc(e.message), { gate: !a.pinned });
-    if (!a.pinned) measRow('bad', `<span class="mono">${m}</span><br>No attested build and no <code>#m=</code> pin, so the running code is unknown.`);
+    ciLogRow(a.pinned ? 'warn' : 'bad', 'no verified attestation', { gate: !a.pinned });
+    if (!a.pinned) measRow('bad', `launch measurement <span class="mono">${m}</span><br>No attested build and no <code>#m=</code> pin, so the running code is unknown.`);
   }
 
   bindRow(a.bindingOk ? 'ok' : 'bad', `REPORT_DATA = SHA-512("dz-snp-enclave/v3/report-data" ‖ key ‖ image digest)<br>HPKE key <span class="mono">${short(hex(a.enclavePk))}</span> · ${esc(a.att.hpke_suite)}`);
@@ -88,26 +91,25 @@ async function verify() {
 async function verifyDz() {
   // The image is not in the launch measurement: the measured policy (FPF key,
   // Rekor key, log-index floor) chose it at boot, and REPORT_DATA binds its digest.
-  const loadedRow = row('g-dz', 'Image loaded at boot from FPF\'s registry');
+  const loadedRow = row('g-dz', 'Running');
   const sigRow = row('g-dz', 'Signed by Freedom of the Press Foundation');
   const logRow = row('g-dz', 'Recorded in the Rekor transparency log');
   // Resolved only when the report verified and REPORT_DATA binds att.image_digest.
   const img = await verifiedImage;
   if (!img) throw new Error('no verified attestation, so the loaded image is unknown');
   const isBound = img.digest === boundImageDigest;
-  loadedRow(isBound ? 'ok' : 'bad', `${esc(img.image)}:<b>${esc(img.tag)}</b><br><span class="mono">${esc(img.digest)}</span><br>${isBound ? 'is the digest bound in the AMD-signed report' : 'is NOT the digest bound in the report'}`);
+  loadedRow(isBound ? 'ok' : 'bad', `${esc(img.image)}:<b>${esc(img.tag)}</b> <span class="mono">${esc(short(img.digest.slice(7)))}</span><br>${isBound ? 'pulled from FPF\'s registry at boot; this digest is bound in the AMD-signed report' : 'is NOT the digest bound in the report'}`);
   const s = await verifyImageSignature(img);
-  sigRow(s.payload.ok && s.signature.ok ? 'ok' : 'bad', `${esc(s.signature.detail)}<br>${esc(s.payload.detail)}`);
+  sigRow(s.payload.ok && s.signature.ok ? 'ok' : 'bad', `cosign, FPF's key (held on hardware tokens), also enforced at boot<br>${esc(s.signature.detail)} · signs ${esc(short(img.digest.slice(7)))}`);
   const e = img.bundle.Payload;
   const floorOk = e.logIndex >= img.min_log_index;
-  logRow(s.entry.ok && s.set.ok && floorOk ? 'ok' : 'bad', `log index <b>${e.logIndex}</b> ≥ ${esc(img.min_log_index)}, the rollback floor in the measured policy · ${esc(s.set.detail)}<br>${esc(s.entry.detail)}`);
-  const live = row('g-dz', 'Entry present in the live log');
+  const base = `rekor.sigstore.dev · log index <b>${e.logIndex}</b> · ${esc(new Date(e.integratedTime * 1000).toISOString())}<br>at or above the rollback floor ${esc(img.min_log_index)} in the measured policy`;
+  if (!(s.entry.ok && s.set.ok && floorOk)) return logRow('bad', `${base}<br>${esc(s.set.detail)}; ${esc(s.entry.detail)}`);
   try {
     const l = await verifyLiveEntry(img);
-    live(l.same.ok && l.inclusion.ok && l.checkpoint.ok ? 'ok' : 'bad',
-      `Merkle inclusion proof verified, ${esc(l.inclusion.detail)}<br>${esc(l.checkpoint.detail)} · <a href="https://search.sigstore.dev/?logIndex=${e.logIndex}" target="_blank" rel="noopener">view entry</a>`, { gate: false });
+    logRow(l.same.ok && l.inclusion.ok && l.checkpoint.ok ? 'ok' : 'bad', `${base}<br>Merkle inclusion proof verified, tree head signed by the log, size ${esc(l.checkpoint.detail.split('size ').pop())} · <a href="https://search.sigstore.dev/?logIndex=${e.logIndex}" target="_blank" rel="noopener">view</a>`);
   } catch (err) {
-    live('warn', `could not reach ${esc(REKOR_URL)}: ${esc(err.message)}`, { gate: false });
+    logRow('warn', `${base}<br>signed promise verified; could not reach ${esc(REKOR_URL)} for the inclusion proof: ${esc(err.message)}`, { gate: false });
   }
 }
 

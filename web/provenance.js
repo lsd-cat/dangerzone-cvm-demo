@@ -22,6 +22,13 @@ export async function verifyProvenance(measurement, bundle) {
   if (!st.subject.some((s) => s.digest?.sha256 === digest)) throw new Error('attestation does not cover this measurement');
   const entry = st.predicate.measurements.find((m) => m.measurement === hex(measurement));
   if (!entry) throw new Error('measurement missing from the attested table');
-  const logIndex = bundle.verificationMaterial?.tlogEntries?.[0]?.logIndex;
-  return { entry, predicate: st.predicate, logIndex };
+  // verifyDsse checked the entry's Merkle proof and signed checkpoint; report where it is.
+  const t = bundle.verificationMaterial.tlogEntries[0];
+  const log = {
+    index: t.logIndex,
+    origin: t.inclusionProof?.checkpoint?.envelope?.split('\n')[0] ?? 'Rekor',
+    treeSize: t.inclusionProof?.treeSize,
+    time: t.integratedTime ? new Date(Number(t.integratedTime) * 1000).toISOString() : null,
+  };
+  return { entry, predicate: st.predicate, log };
 }
