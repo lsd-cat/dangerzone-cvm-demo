@@ -47,3 +47,16 @@ h3 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(-
 .legend { margin:4px 0 0; }
 .mono { font:12px/1.4 var(--mono); }
 .more:empty { display:none; }
+
+/* Conversion steps */
+.steps { list-style:none; margin:14px 0 4px; padding:0; display:grid; gap:6px; }
+.steps li { display:grid; grid-template-columns:18px 80px minmax(0, 1fr); gap:8px; align-items:center; color:var(--dim); font-size:14px; }
+.steps li .meta { font:12px/1.4 var(--mono); color:var(--dim); }
+.steps li[data-state=active], .steps li[data-state=done] { color:var(--fg); }
+.steps li[data-state=failed] { color:var(--bad); }
+.steps .ic { width:14px; height:14px; border-radius:50%; border:2px solid var(--line); }
+.steps li[data-state=active] .ic { border-color:var(--acc) var(--line) var(--line) var(--line); animation:spin .8s linear infinite; }
+.steps li[data-state=done] .ic { border-color:var(--ok); background:var(--ok); }
+.steps li[data-state=failed] .ic { border-color:var(--bad); background:var(--bad); }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .steps li[data-state=active] .ic { animation:none; border-color:var(--acc); } }

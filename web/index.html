@@ -15,6 +15,13 @@
     <p class="muted">Encrypted in your browser to a key that exists only inside the verified VM. Converted to pixels by FPF's signed Dangerzone image, returned encrypted to this page. Everyone in between sees ciphertext.</p>
     <div id="drop" role="button" tabindex="0" aria-disabled="true">Waiting for verification…</div>
     <input id="file" type="file" hidden>
+    <ol id="steps" class="steps" hidden aria-live="polite">
+      <li data-step="encrypt"><span class="ic"></span><span>Encrypt</span><span class="meta">in your browser</span></li>
+      <li data-step="upload"><span class="ic"></span><span>Upload</span><span class="meta"></span></li>
+      <li data-step="convert"><span class="ic"></span><span>Convert</span><span class="meta">in the enclave, gVisor</span></li>
+      <li data-step="download"><span class="ic"></span><span>Download</span><span class="meta"></span></li>
+      <li data-step="decrypt"><span class="ic"></span><span>Decrypt</span><span class="meta">rebuild the PDF here</span></li>
+    </ol>
     <p id="status" class="muted" aria-live="polite"></p>
     <div id="traffic" hidden>
       <h3>What the network sees</h3>

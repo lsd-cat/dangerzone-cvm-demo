@@ -8,7 +8,7 @@ import { extname, join, normalize } from 'node:path';
 import { readFileSync } from 'node:fs';
 const csp = JSON.parse(readFileSync(new URL('../webcat.config.json', import.meta.url))).default_csp;
 const [upstream, port = '8099'] = process.argv.slice(2);
-const root = new URL('../web/', import.meta.url).pathname;
+const root = process.env.WEB_ROOT ?? new URL('../web/', import.meta.url).pathname; // WEB_ROOT: serve another copy of the page
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml' };
 http.createServer(async (req, res) => {
   res.setHeader('content-security-policy', csp);

@@ -122,15 +122,58 @@ async function verifyDz(a) {
 function hexdump(b, n = 96) { return hex(b.slice(0, n)).replace(/(.{2})/g, '$1 ').trim() + (b.length > n ? ' …' : ''); }
 const kb = (n) => (n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`);
 
+// Step tracker: encrypt → upload → convert → download → decrypt.
+function steps() {
+  const ol = $('steps');
+  ol.hidden = false;
+  const li = (k) => ol.querySelector(`[data-step="${k}"]`);
+  ol.querySelectorAll('li').forEach((e) => { e.dataset.state = ''; });
+  let current = null, timer = null;
+  const meta = (k, text) => { li(k).querySelector('.meta').textContent = text; };
+  return {
+    meta,
+    go(k) {
+      if (current) li(current).dataset.state = 'done';
+      clearInterval(timer);
+      current = k;
+      li(k).dataset.state = 'active';
+      if (k === 'convert') { // the enclave queues and converts; show elapsed time
+        const t0 = performance.now();
+        timer = setInterval(() => meta('convert', `in the enclave, gVisor · ${((performance.now() - t0) / 1000).toFixed(0)} s`), 500);
+      }
+    },
+    done() { clearInterval(timer); if (current) li(current).dataset.state = 'done'; },
+    fail() { clearInterval(timer); if (current) li(current).dataset.state = 'failed'; },
+  };
+}
+
+// XHR, not fetch: it reports upload and download progress.
+function put(url, body, s) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    x.responseType = 'arraybuffer';
+    x.upload.onprogress = (e) => e.lengthComputable && s.meta('upload', `${kb(e.loaded)} / ${kb(e.total)} · ${Math.round((100 * e.loaded) / e.total)}%`);
+    x.upload.onload = () => s.go('convert');
+    x.onreadystatechange = () => { if (x.readyState === 2) s.go('download'); }; // headers in: conversion done
+    x.onprogress = (e) => s.meta('download', e.lengthComputable ? `${kb(e.loaded)} / ${kb(e.total)} · ${Math.round((100 * e.loaded) / e.total)}%` : kb(e.loaded));
+    x.onload = () => (x.status === 200 ? resolve(new Uint8Array(x.response)) : reject(new Error(`enclave refused: ${new TextDecoder().decode(x.response)}`)));
+    x.onerror = () => reject(new Error('network error'));
+    x.send(body);
+  });
+}
+
 async function convert(file) {
   if (!session) return; // only after every check passed
   const status = $('status'), drop = $('drop');
   drop.setAttribute('aria-disabled', 'true');
   $('result').innerHTML = '';
+  status.textContent = '';
+  const s = steps();
   try {
     const name = te.encode(file.name).length <= 255 ? file.name : 'document';
     const doc = new Uint8Array(await file.arrayBuffer());
-    status.textContent = 'Encrypting in your browser…';
+    s.go('encrypt');
     const reply = await generateKeyPair();
     const nb = te.encode(name);
     const { envelope, enc } = await seal(session.enclavePk, INFO_REQUEST, new Uint8Array(0), cat(reply.publicKey, [nb.length], nb, doc));
@@ -138,20 +181,20 @@ async function convert(file) {
     $('req-meta').textContent = `PUT /convert → ${kb(envelope.length)} of HPKE ciphertext (your file: ${kb(doc.length)})`;
     $('req-hex').textContent = hexdump(envelope);
     $('resp-meta').textContent = ''; $('resp-hex').textContent = '';
-    status.textContent = 'Sent. Waiting in the enclave queue / converting in gVisor…';
+    s.go('upload');
     const t0 = performance.now();
-    const res = await fetch('convert', { method: 'PUT', body: envelope });
-    const body = new Uint8Array(await res.arrayBuffer());
-    if (!res.ok) throw new Error(`enclave refused: ${new TextDecoder().decode(body)}`);
+    const body = await put('convert', envelope, s);
     $('resp-meta').textContent = `← ${kb(body.length)} of HPKE ciphertext, sealed to this page's one-time key, after ${((performance.now() - t0) / 1000).toFixed(1)} s`;
     $('resp-hex').textContent = hexdump(body);
-    status.textContent = 'Decrypting and assembling the PDF…';
+    s.go('decrypt');
     const pdf = pixelsToPdf(await open(reply, INFO_RESPONSE, enc, body));
+    s.meta('decrypt', `${kb(pdf.size)} PDF, pixels only`);
+    s.done();
     const url = URL.createObjectURL(pdf);
     const out = name.replace(/\.[^.]+$/, '') + '-safe.pdf';
-    $('result').innerHTML = `<p><a class="btn" href="${url}" download="${esc(out)}">Download ${esc(out)}</a> <span class="muted">${kb(pdf.size)}</span></p><iframe src="${url}" title="Sanitized PDF preview"></iframe>`;
-    status.textContent = 'Done. The sanitized PDF was rebuilt from pixels in your browser.';
+    $('result').innerHTML = `<p><a class="btn" href="${url}" download="${esc(out)}">Download ${esc(out)}</a></p><iframe src="${url}" title="Sanitized PDF preview"></iframe>`;
   } catch (e) {
+    s.fail();
     status.textContent = `Failed: ${e.message}`;
   } finally {
     drop.setAttribute('aria-disabled', 'false');
