@@ -6,7 +6,7 @@ import { SnpVerifier, parseReport, pemToDer, fromBase64, fromHex, hex, equal, pr
 import { decodeTcb } from './snpverify/report.js';
 
 const KDS = 'https://kdsintf.amd.com';
-const CTX = new TextEncoder().encode('dz-snp-enclave/v2/hpke-pubkey');
+const CTX = new TextEncoder().encode('dz-snp-enclave/v3/report-data');
 const cache = new Map(); // KDS rate-limits repeated fetches of the same VCEK
 
 async function kds(path) {
@@ -45,7 +45,9 @@ export async function appraise(base, expectedMeasurementHex) {
     endorsementSource = 'fetched from AMD KDS';
   }
 
-  const expectedReportData = new Uint8Array(await crypto.subtle.digest('SHA-512', new Uint8Array([...CTX, ...enclavePk])));
+  // REPORT_DATA = SHA-512(ctx || HPKE key || digest of the FPF-signed image loaded at boot)
+  if (!/^sha256:[0-9a-f]{64}$/.test(att.image_digest ?? '')) throw new Error('enclave did not say which Dangerzone image it loaded');
+  const expectedReportData = new Uint8Array(await crypto.subtle.digest('SHA-512', new Uint8Array([...CTX, ...enclavePk, ...fromHex(att.image_digest.slice(7))])));
   const pinned = expectedMeasurementHex ? fromHex(expectedMeasurementHex.trim().toLowerCase()) : null;
   const result = await new SnpVerifier().appraise({
     evidence,

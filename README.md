@@ -13,8 +13,8 @@ one specific boot of one specific measured image*.
 client                        reverse proxy              enclave VM (SEV-SNP)
 ------                        -------------              --------------------
 GET /attestation  ──────────────────────────────────▶  SNP report, REPORT_DATA =
-◀────────────  report + HPKE pubkey + certs             SHA-512(ctx || pubkey)
-verify: AMD signature, measurement, key binding, policy
+◀────────────  report + HPKE pubkey + certs             SHA-512(ctx || pubkey || image digest)
+verify: AMD signature, measurement, key + image binding, policy, FPF signature
 HPKE-seal(document) ────────────────────────────────▶  decrypt in RAM
                                                         doc → pixels (gVisor)
 ◀──────────  HPKE-seal(pixel stream, to client key)     client reassembles PDF
@@ -27,24 +27,26 @@ HPKE-seal(document) ────────────────────
   can be loaded at runtime. The build fails if a forbidden option appears (see
   `nix/kernel.nix`).
 - **One key per boot.** The HPKE private key lives only in SEV-encrypted RAM.
-  `REPORT_DATA = SHA-512("dz-snp-enclave/v2/hpke-pubkey" || pubkey)` ties the
-  public key to both the launch measurement and this boot.
-- **Reproducible.** Pinned nixpkgs and sources, a fixed-digest Dangerzone image,
-  and deterministic packaging. Every layer rebuilds bit-for-bit, so anyone can
-  recompute the launch measurement from source.
+  `REPORT_DATA = SHA-512("dz-snp-enclave/v3/report-data" || pubkey || image digest)`
+  ties the key to the launch measurement, this boot, and the Dangerzone image it loaded.
+- **Only FPF-signed Dangerzone.** The measurement pins a policy, not a version:
+  registry, tag, FPF's cosign key, the Rekor key and a minimum Rekor log index
+  (`policy/`). Dangerzone updates need no new image; rollbacks below the floor are refused.
+- **Reproducible.** Pinned nixpkgs and sources and deterministic packaging, so
+  anyone can recompute the launch measurement from source.
 
 ## Boot flow
 
-Two stages keep the uploaded image small:
+1. **stage 1** — a ~8 MB UKI: kernel plus an initramfs with `dz-enclave` (and
+   the exact glibc objects it links), busybox, the web client and the image policy.
+   It DHCPs, then `dz-enclave fetch` resolves `ghcr.io/freedomofpress/dangerzone/v1:latest`,
+   checks FPF's cosign signature, the Rekor promise and the log-index floor, and streams
+   the hash-checked layers into RAM. Anything else: retry, then power off.
+2. **stage 2** — `switch_root` into that rootfs with our files added. `dz-enclave serve`
+   attests (binding the image digest), serves the API and the web client, and runs each
+   conversion in gVisor.
 
-1. **stage-1** — a ~5 MB UKI whose measured cmdline pins `dz.stage2.url=` and
-   `dz.stage2.sha256=`. It DHCPs, fetches the stage-2 rootfs over HTTP, checks
-   the pinned sha256 (mismatch → retry, never execute), and `switch_root`s in.
-2. **stage-2** — the official Dangerzone image rootfs plus the `dz-enclave`
-   binary. It attests, then serves the API and runs each conversion in gVisor.
-
-Set the real stage-2 host in `stage2-baseurl.txt` **before** building — the URL
-is part of the measurement.
+Boot needs only FPF's registry; there is nothing of ours to host.
 
 ## Build
 
@@ -111,7 +113,7 @@ Tests: `node tests/hpke.test.mjs <hpke-crate>/test-vectors/origrfc-*.json`, `nod
 
 ## Releases
 
-`.github/workflows/release.yml` builds both UKIs on every push to `main` and publishes a release tagged `uki-<first 16 hex of the prod UKI sha256>` with the UKIs, stage-2 images, `SHA256SUMS` and `measurements.txt`. Rebuild locally and compare:
+`.github/workflows/release.yml` builds both UKIs on every push to `main` and publishes a release tagged `uki-<first 16 hex of the prod UKI sha256>` with the UKIs, `SHA256SUMS`, `measurements.txt` and the WEBCAT `bundle.json`. Rebuild locally and compare:
 
 ```sh
 nix build .#uki-v2-prod && sha256sum result/dz-enclave-v2-prod.efi
@@ -122,7 +124,8 @@ nix run .#measure -- 4 EPYC-Milan
 
 ```
 kernel/     minimal kernel config fragments (base + debug)
-nix/        flake + derivations: kernel, agent, image, stage1/stage2, measure
+nix/        flake + derivations: kernel, agent, UKI (stage1.nix), measure
+policy/     Dangerzone image policy: registry/tag/floor, FPF cosign key, Rekor key
 agent/      Rust workspace: dz-enclave (server), dz-client, dz-common (wire format)
 scripts/    PID-1 init scripts, udhcpc hook, OCI image flattener
 debug/      authorized_keys for the debug image's ssh

@@ -11,12 +11,13 @@ $bb mount -t tmpfs tmpfs /tmp 2>/dev/null
 $bb mount -t tmpfs tmpfs /run 2>/dev/null
 $bb mkdir -p /home/dangerzone/.containers /root/.ssh
 
-IP=""; GW=""; LOG=""
+IP=""; GW=""; LOG=""; VARIANT=""
 for w in $($bb cat /proc/cmdline); do
     case "$w" in
         dz.net.ip=*) IP="${w#dz.net.ip=}" ;;
         dz.net.gw=*) GW="${w#dz.net.gw=}" ;;
         dz.log.url=*) LOG="${w#dz.log.url=}" ;;
+        dz.variant=*) VARIANT="${w#dz.variant=}" ;;
     esac
 done
 beacon() {
@@ -45,11 +46,14 @@ if [ -f /etc/dropbear/authorized_keys ]; then
     beacon "dropbear ssh up on :22"
 fi
 
-# Respawn interactive shells on serial + framebuffer consoles.
-for con in ttyS0 tty1; do
-    [ -e "/dev/$con" ] || continue
-    ( while :; do $bb setsid -c $bb sh <"/dev/$con" >"/dev/$con" 2>&1; $bb sleep 1; done ) &
-done
+# Debug builds only: root shells on the serial + framebuffer consoles. In prod
+# these consoles belong to the operator and the cloud, so no shell there.
+if [ "$VARIANT" = debug ]; then
+    for con in ttyS0 tty1; do
+        [ -e "/dev/$con" ] || continue
+        ( while :; do $bb setsid -c $bb sh <"/dev/$con" >"/dev/$con" 2>&1; $bb sleep 1; done ) &
+    done
+fi
 
 # Run the enclave daemon as a CHILD (busybox stays PID 1, so a crash can't
 # take down the VM). Debug builds keep ssh + console up for inspection.
@@ -61,4 +65,4 @@ done
   done ) &
 
 # PID 1: reap forever, never exit (so the VM never panics on init death).
-while :; do $bb wait; $bb sleep 1; done
+while :; do wait; $bb sleep 1; done

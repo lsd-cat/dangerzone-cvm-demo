@@ -94,7 +94,8 @@ fn verify_attestation(
     let report = AttestationReport::from_bytes(&raw).map_err(|e| anyhow!("parse report: {e:?}"))?;
 
     // 1. Key binding
-    let expected = dz::report_data_for_pubkey(pk_bytes);
+    let expected = dz::report_data(pk_bytes, &dz::parse_digest(&att.image_digest)?);
+    println!("dangerzone image:  {} (bound in REPORT_DATA)", att.image_digest);
     if report.report_data != expected {
         bail!("REPORT_DATA does not bind the served HPKE public key — MITM or broken enclave");
     }

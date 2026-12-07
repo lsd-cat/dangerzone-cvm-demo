@@ -3,7 +3,7 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { verifyImageSignature, verifyLiveEntry } from '../web/sigstore.js';
-const img = JSON.parse(readFileSync(new URL('../web/dz-image.json', import.meta.url)));
+const img = JSON.parse(readFileSync(new URL('./fixtures/dz-image.json', import.meta.url)));
 const allOk = (r) => Object.values(r).filter((x) => typeof x === 'object').every((x) => x.ok);
 
 const good = await verifyImageSignature(img);

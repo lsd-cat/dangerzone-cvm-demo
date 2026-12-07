@@ -4,9 +4,11 @@
 //! (AES-GCM for AES-NI/VAES hardware acceleration on EPYC).
 //!
 //! Binding scheme: the enclave puts
-//!     REPORT_DATA = SHA-512(REPORT_DATA_CONTEXT || enclave_hpke_public_key)
-//! into the SEV-SNP attestation report, so the ephemeral public key is bound
-//! to both the launch measurement and this specific boot.
+//!     REPORT_DATA = SHA-512(REPORT_DATA_CONTEXT || hpke_public_key || image_digest)
+//! into the SEV-SNP attestation report (image_digest: the 32 raw bytes of the
+//! FPF-signed Dangerzone image digest loaded at boot). The launch measurement
+//! pins the code and the image policy (FPF key, Rekor floor); REPORT_DATA pins
+//! this boot's key and which signed image it actually runs.
 //!
 //! Document transport is raw binary (no base64):
 //!   envelope  = [1B WIRE_VERSION][32B encapped key][ciphertext ...]
@@ -31,22 +33,34 @@ pub type Aead = AesGcm256;
 pub type PublicKey = <Kem as KemTrait>::PublicKey;
 pub type PrivateKey = <Kem as KemTrait>::PrivateKey;
 
-pub const PROTOCOL_VERSION: &str = "dz-snp-enclave/v2";
+pub const PROTOCOL_VERSION: &str = "dz-snp-enclave/v3";
 pub const INFO_REQUEST: &[u8] = b"dz-snp-enclave/v2/request";
 pub const INFO_RESPONSE: &[u8] = b"dz-snp-enclave/v2/response";
-pub const REPORT_DATA_CONTEXT: &[u8] = b"dz-snp-enclave/v2/hpke-pubkey";
+pub const REPORT_DATA_CONTEXT: &[u8] = b"dz-snp-enclave/v3/report-data";
 pub const HPKE_SUITE: &str = "DHKEM(X25519,HKDF-SHA256)+HKDF-SHA256+AES-256-GCM";
 
 pub const WIRE_VERSION: u8 = 2;
 pub const ENC_LEN: usize = 32; // X25519 encapsulated key
 pub const PK_LEN: usize = 32;
 
-/// 64-byte REPORT_DATA binding the enclave's ephemeral HPKE public key.
-pub fn report_data_for_pubkey(pk_bytes: &[u8]) -> [u8; 64] {
+/// 64-byte REPORT_DATA binding the HPKE public key and the loaded image digest.
+pub fn report_data(pk_bytes: &[u8], image_digest: &[u8; 32]) -> [u8; 64] {
     let mut h = Sha512::new();
     h.update(REPORT_DATA_CONTEXT);
     h.update(pk_bytes);
+    h.update(image_digest);
     h.finalize().into()
+}
+
+/// "sha256:<64 hex>" -> 32 bytes.
+pub fn parse_digest(d: &str) -> Result<[u8; 32]> {
+    let h = d.strip_prefix("sha256:").context("digest must be sha256:<hex>")?;
+    anyhow::ensure!(h.len() == 64, "digest must be 64 hex digits");
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).context("digest hex")?;
+    }
+    Ok(out)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -70,6 +84,8 @@ pub struct AttestationResponse {
     /// empty; the client can fetch the VCEK chain from AMD KDS instead).
     pub certs: Vec<CertEntry>,
     pub report_data_scheme: String,
+    /// FPF-signed Dangerzone image digest this boot loaded ("sha256:<hex>").
+    pub image_digest: String,
 }
 
 pub fn b64(data: &[u8]) -> String {
@@ -187,11 +203,13 @@ mod tests {
     }
 
     #[test]
-    fn report_data_is_64_bytes_and_stable() {
-        let d1 = report_data_for_pubkey(b"pk");
-        let d2 = report_data_for_pubkey(b"pk");
-        assert_eq!(d1, d2);
-        assert_eq!(d1.len(), 64);
+    fn report_data_binds_key_and_image() {
+        let d = parse_digest("sha256:b83d6a231526f0c68d234131b559644876e0bd0602fee825f5e07baee156cfa2").unwrap();
+        assert_eq!(d[0], 0xb8);
+        assert_eq!(report_data(b"pk", &d), report_data(b"pk", &d));
+        assert_ne!(report_data(b"pk", &d), report_data(b"pk", &[0; 32]));
+        assert_ne!(report_data(b"pk", &d), report_data(b"pq", &d));
+        assert!(parse_digest("sha256:zz").is_err());
     }
 
     #[test]

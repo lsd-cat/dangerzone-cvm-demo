@@ -12,17 +12,26 @@
 //! busybox in scripts/init-stage1.sh — there is no Rust in stage 1.
 
 mod acme;
+mod cosign;
 mod endorse;
+mod fetch;
 mod github;
+mod oci;
 mod serve;
 mod sys;
 
 fn main() {
     sys::early_boot();
-    if let Err(e) = serve::run() {
+    let args: Vec<String> = std::env::args().collect();
+    // `fetch <root>` (stage 1) or `serve` (stage 2).
+    let r = match args.get(1).map(String::as_str) {
+        Some("fetch") => fetch::run(std::path::Path::new(args.get(2).map(String::as_str).unwrap_or("/newroot"))),
+        _ => serve::run(),
+    };
+    if let Err(e) = r {
         // log_remote never panics on a failed console write; a bare eprintln!
         // here could, and would take the process down with it.
-        sys::log_remote(&format!("serve error: {e:#}"));
+        sys::log_remote(&format!("dz-enclave error: {e:#}"));
         std::process::exit(1);
     }
 }

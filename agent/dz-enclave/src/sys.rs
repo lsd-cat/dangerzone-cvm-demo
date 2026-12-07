@@ -115,8 +115,12 @@ pub fn network_up() -> Result<()> {
         }
         log_remote("network up (dhcp)");
     }
-    // The ACME client needs DNS; the image's resolv.conf may be a dangling
-    // symlink, so replace it with public resolvers.
+    write_resolv_conf()
+}
+
+/// DNS for the registry, KDS, GitHub and ACME clients. The image's resolv.conf
+/// may be a dangling symlink, so replace it with public resolvers.
+pub fn write_resolv_conf() -> Result<()> {
     let _ = std::fs::remove_file("/etc/resolv.conf");
     std::fs::write("/etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 9.9.9.9\n")?;
     Ok(())

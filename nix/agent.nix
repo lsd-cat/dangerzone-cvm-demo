@@ -19,10 +19,9 @@ let
     doCheck = false;
   };
 
-  # The enclave binary runs inside the official Dangerzone image rootfs, so it
-  # uses that image's own glibc: build against nix glibc, then patchelf the
-  # interpreter and rpath to the FHS paths the Debian rootfs ships. nix glibc
-  # (2.40) is older than the image's, so the binary runs against the newer libc.
+  # The enclave binary: an ordinary glibc build. The initramfs ships the shared
+  # objects it links at their store paths (nix/stage1.nix), so it runs both in
+  # stage 1 and inside the Dangerzone rootfs without patching.
   dzEnclave = pkgs.rustPlatform.buildRustPackage {
     pname = "dz-enclave";
     version = "0.1.0";
@@ -30,13 +29,6 @@ let
     cargoLock.lockFile = ../agent/Cargo.lock;
     cargoBuildFlags = [ "-p" "dz-enclave" ];
     doCheck = false;
-    nativeBuildInputs = [ pkgs.patchelf ];
-    postFixup = ''
-      patchelf \
-        --set-interpreter /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
-        --set-rpath /usr/lib/x86_64-linux-gnu \
-        $out/bin/dz-enclave
-    '';
   };
 in
 {

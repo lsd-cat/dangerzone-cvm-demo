@@ -12,27 +12,16 @@
       lib = pkgs.lib;
 
       kernelFor = variant: import ./nix/kernel.nix { inherit pkgs lib variant; };
-      dzimage = import ./nix/dzimage.nix { inherit pkgs lib; };
       agentPkgs = import ./nix/agent.nix { inherit pkgs lib; };
 
-      # Base URL the stage-1 UKI fetches the hash-pinned stage-2 rootfs from
-      # (URL + sha256 are baked into the measured cmdline).
-      stage2BaseUrl = lib.fileContents ./stage2-baseurl.txt;
-
-      # stage-2: official Dangerzone image rootfs + the dz-enclave binary.
-      stage2v2For = variant: import ./nix/stage2-v2.nix {
-        inherit pkgs lib variant dzimage;
-        dzEnclave = agentPkgs.dzEnclave;
-      };
-      # stage-1: tiny netboot UKI that fetches + hash-verifies stage-2. The
-      # kernel keeps namespaces + seccomp for gVisor; no modules/block/drivers.
-      # variant "prod" = no ssh/logging; "debug" = dropbear ssh + remote log +
-      # insecure-attestation fallback, for testing.
+      # UKI: kernel + initramfs with dz-enclave, the web client and the
+      # Dangerzone image policy; the image itself is pulled from FPF's
+      # registry at boot and accepted only with FPF's signature.
       ukiV2For = variant: import ./nix/stage1.nix {
         inherit pkgs lib variant;
         kernel = kernelFor variant;
-        stage2 = stage2v2For variant;
-        baseUrl = stage2BaseUrl;
+        dzEnclave = agentPkgs.dzEnclave;
+        logUrl = lib.fileContents ./debug-log-url.txt;
         extraCmdline = (lib.fileContents ./deploy-cmdline.txt)
           + " dz.variant=" + variant
           + (if variant == "debug" then " dz.allow_insecure=1" else "");
@@ -47,8 +36,8 @@
     in
     {
       packages.${system} = {
-        # Shipping enclave image (diskless, DHCP, RAM-only, real SEV-SNP
-        # attestation binding a per-boot HPKE key, official Dangerzone in gVisor).
+        # Shipping enclave image (diskless, RAM-only, SEV-SNP attestation binding
+        # a per-boot HPKE key and the FPF-signed Dangerzone image it loaded).
         uki-v2-prod = ukiV2For "prod";
         # Same image + dropbear ssh + remote logging, for testing on hardware.
         uki-v2-debug = ukiV2For "debug";
@@ -61,8 +50,6 @@
         kernel-prod = kernelFor "prod";
         kernel-debug = kernelFor "debug";
         dz-enclave = agentPkgs.dzEnclave;
-        stage2-v2-prod = stage2v2For "prod";
-        stage2-v2-debug = stage2v2For "debug";
         inherit measure;
       };
 

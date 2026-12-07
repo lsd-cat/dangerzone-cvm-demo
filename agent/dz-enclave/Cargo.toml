@@ -23,6 +23,8 @@ instant-acme = { version = "0.8.6", default-features = false, features = ["ring"
 tokio = { version = "1", features = ["rt", "time"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 snap = "1"
+p256 = { version = "0.13", features = ["ecdsa", "pem"] }
+tar = "0.4"
 
 [[bin]]
 name = "dz-enclave"

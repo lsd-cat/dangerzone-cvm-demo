@@ -27,22 +27,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
-      - name: Free disk space (the Dangerzone image unpacks to several GB)
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache && df -h /
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
 
       - name: Build prod and debug UKIs
         run: |
-          nix build .#uki-v2-prod -o prod
-          nix build .#uki-v2-debug -o debug
+          nix build .#uki-v2-prod -o result-prod
+          nix build .#uki-v2-debug -o result-debug
 
       - name: Collect assets
         run: |
           mkdir out
-          cp prod/dz-enclave-v2-prod.efi debug/dz-enclave-v2-debug.efi prod/serve/*.cpio.zst debug/serve/*.cpio.zst out/
+          cp result-prod/dz-enclave-v2-prod.efi result-debug/dz-enclave-v2-debug.efi out/
           echo "TAG=uki-$(sha256sum out/dz-enclave-v2-prod.efi | cut -c1-16)" >> "$GITHUB_ENV"
 
       - name: Skip if this exact image was already released

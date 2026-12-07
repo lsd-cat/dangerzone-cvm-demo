@@ -29,7 +29,10 @@ function row(group, title) {
 }
 
 const expected = new URLSearchParams(location.hash.slice(1)).get('m');
-let session = null; // { enclavePk }
+let session = null; // { enclavePk }, set only once every gating check passed
+let candidate = null;
+let boundDigest; // the image digest bound in REPORT_DATA, once the report checks out
+const bound = new Promise((r) => { boundDigest = r; });
 
 async function verify() {
   const fetchRow = row('g-hw', 'Attestation report from the VM');
@@ -42,6 +45,7 @@ async function verify() {
     a = await appraise('', expected);
   } catch (e) {
     fetchRow('bad', esc(e.message));
+    boundDigest(null);
     return;
   }
   const r = a.report, ok = a.result.ok, viol = ok ? [] : a.result.violations;
@@ -73,18 +77,26 @@ async function verify() {
     if (!a.pinned) measRow('bad', `<span class="mono">${m}</span><br>No attested build and no <code>#m=</code> pin, so the running code is unknown.`);
   }
 
-  bindRow(a.bindingOk ? 'ok' : 'bad', `REPORT_DATA = SHA-512("dz-snp-enclave/v2/hpke-pubkey" ‖ key)<br>HPKE key <span class="mono">${short(hex(a.enclavePk))}</span> · ${esc(a.att.hpke_suite)}`);
+  bindRow(a.bindingOk ? 'ok' : 'bad', `REPORT_DATA = SHA-512("dz-snp-enclave/v3/report-data" ‖ key ‖ image digest)<br>HPKE key <span class="mono">${short(hex(a.enclavePk))}</span> · ${esc(a.att.hpke_suite)}`);
+  boundDigest(a.bindingOk && a.result.ok !== false ? a.att.image_digest : null);
 
-  if (critical) session = { enclavePk: a.enclavePk };
+  candidate = { enclavePk: a.enclavePk };
 }
 
 async function verifyDz() {
-  const img = await (await fetch('dz-image.json')).json();
-  row('g-dz', 'Image baked into this build')('ok', `${esc(img.image)}:<b>${esc(img.tag)}</b><br><span class="mono">${esc(img.digest)}</span><br>part of the measured boot image, so covered by the launch measurement`, { gate: false });
+  // The image is not in the launch measurement: the measured policy (FPF key,
+  // Rekor key, log-index floor) chose it at boot, and REPORT_DATA binds its digest.
+  const loadedRow = row('g-dz', 'Image loaded at boot from FPF\'s registry');
+  const sigRow = row('g-dz', 'Signed by Freedom of the Press Foundation');
+  const logRow = row('g-dz', 'Recorded in the Rekor transparency log');
+  const img = await (await fetch('dz-image.json', { cache: 'no-store' })).json();
+  const digest = await bound;
+  loadedRow(digest && digest === img.digest ? 'ok' : 'bad', `${esc(img.image)}:<b>${esc(img.tag)}</b><br><span class="mono">${esc(img.digest)}</span><br>${digest === img.digest ? 'is the digest bound in the AMD-signed report' : 'is NOT the digest bound in the report'}`);
   const s = await verifyImageSignature(img);
-  row('g-dz', 'Signed by Freedom of the Press Foundation')(s.payload.ok && s.signature.ok ? 'ok' : 'bad', `${esc(s.signature.detail)}<br>${esc(s.payload.detail)}`, { gate: false });
+  sigRow(s.payload.ok && s.signature.ok ? 'ok' : 'bad', `${esc(s.signature.detail)}<br>${esc(s.payload.detail)}`);
   const e = img.bundle.Payload;
-  row('g-dz', 'Recorded in the Rekor transparency log')(s.entry.ok && s.set.ok ? 'ok' : 'bad', `log index <b>${e.logIndex}</b> · ${esc(s.set.detail)}<br>${esc(s.entry.detail)}`, { gate: false });
+  const floorOk = e.logIndex >= img.min_log_index;
+  logRow(s.entry.ok && s.set.ok && floorOk ? 'ok' : 'bad', `log index <b>${e.logIndex}</b> ≥ ${esc(img.min_log_index)}, the rollback floor in the measured policy · ${esc(s.set.detail)}<br>${esc(s.entry.detail)}`);
   const live = row('g-dz', 'Entry present in the live log');
   try {
     const l = await verifyLiveEntry(img);
@@ -147,7 +159,8 @@ function wireDrop() {
 
 wireDrop();
 $('badge').onclick = () => $('panel').scrollIntoView({ behavior: 'smooth' });
-await Promise.all([verify(), verifyDz()]);
+await Promise.all([verify(), verifyDz().catch((e) => { row('g-dz', 'Dangerzone image')('bad', esc(e.message)); })]);
+if (critical && candidate) session = candidate;
 const badge = $('badge'), drop = $('drop');
 if (session) {
   badge.textContent = '✓ Verified'; badge.className = 'ok';

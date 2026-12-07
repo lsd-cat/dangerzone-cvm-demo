@@ -49,6 +49,8 @@ struct State {
     csp: Option<String>,
     // (measurement attestation, WEBCAT bundle), fetched from GitHub at boot.
     provenance: Mutex<Option<(String, String)>>,
+    // /etc/dz-image.json: the signature and Rekor bundle stage 1 verified.
+    image_record: String,
 }
 
 pub fn run() -> Result<()> {
@@ -76,7 +78,13 @@ pub fn run() -> Result<()> {
     let (sk, pk) = dz::gen_keypair();
     let pk_bytes = dz::pubkey_bytes(&pk);
     sys::log_remote("stage2: HPKE keypair generated");
-    let report_data = dz::report_data_for_pubkey(&pk_bytes);
+    // Which FPF-signed image stage 1 verified and unpacked; bound into REPORT_DATA.
+    let image_record = std::fs::read_to_string(crate::fetch::IMAGE_RECORD).context("image record from stage 1")?;
+    let image_digest = serde_json::from_str::<serde_json::Value>(&image_record)?["digest"]
+        .as_str()
+        .ok_or_else(|| anyhow!("image record without digest"))?
+        .to_string();
+    let report_data = dz::report_data(&pk_bytes, &dz::parse_digest(&image_digest)?);
 
     let (report, certs, actual_variant) = match snp_report(report_data) {
         Ok((r, c)) => (r, c, variant),
@@ -94,7 +102,8 @@ pub fn run() -> Result<()> {
         public_key_b64: dz::b64(&pk_bytes),
         report_b64: dz::b64(&report),
         certs,
-        report_data_scheme: "SHA-512(\"dz-snp-enclave/v2/hpke-pubkey\" || public_key)".into(),
+        report_data_scheme: "SHA-512(\"dz-snp-enclave/v3/report-data\" || public_key || image_digest)".into(),
+        image_digest,
     };
 
     let state = Arc::new(State {
@@ -112,6 +121,7 @@ pub fn run() -> Result<()> {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|c| c["default_csp"].as_str().map(str::to_owned)),
         provenance: Mutex::new(None),
+        image_record,
     });
 
     if let (Some(repo), false) = (sys::cmdline_value("dz.repo="), report.is_empty()) {
@@ -280,6 +290,7 @@ fn handle(mut req: tiny_http::Request, state: &State, port80: bool) {
             send(req, r, state);
         }
         (Method::Get, "/health") => send(req, Response::from_string("ok"), state),
+        (Method::Get, "/dz-image.json") => send(req, Response::from_string(state.image_record.clone()).with_header(json()), state),
         (Method::Get, "/attestation") => {
             let mut att = state.att.clone();
             att.certs = state.endorsements.lock().unwrap().clone();
