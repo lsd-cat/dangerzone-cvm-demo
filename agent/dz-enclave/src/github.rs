@@ -41,7 +41,8 @@ pub fn fetch(repo: &str, report: &[u8]) -> Result<(String, String)> {
         let statement: serde_json::Value = serde_json::from_slice(&dz::unb64(payload)?)?;
         let Some(tag) = statement["predicate"]["release"].as_str() else { continue };
         anyhow::ensure!(tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'), "odd release tag");
-        let webcat = get(&format!("https://github.com/{repo}/releases/download/{tag}/bundle.json"))?;
+        // Releases can be deleted while their attestations stay; skip those.
+        let Ok(webcat) = get(&format!("https://github.com/{repo}/releases/download/{tag}/bundle.json")) else { continue };
         return Ok((bundle.to_string(), String::from_utf8(webcat)?));
     }
     Err(anyhow!("no attestation naming a release for measurement sha256:{digest}"))
