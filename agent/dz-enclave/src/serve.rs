@@ -16,11 +16,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use dz_common as dz;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use sha2::Digest;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::{acme, endorse, sys};
+use crate::{acme, endorse, github, sys};
 
 const MAX_BODY: usize = 256 * 1024 * 1024;
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -45,6 +46,9 @@ struct State {
     web: HashMap<String, (Vec<u8>, &'static str)>,
     acme_tokens: acme::Tokens,
     domain: Option<String>,
+    csp: Option<String>,
+    // (measurement attestation, WEBCAT bundle), fetched from GitHub at boot.
+    provenance: Mutex<Option<(String, String)>>,
 }
 
 pub fn run() -> Result<()> {
@@ -103,7 +107,28 @@ pub fn run() -> Result<()> {
         web: load_web(WEB_DIR),
         acme_tokens: Mutex::new(HashMap::new()),
         domain: domain.clone(),
+        csp: std::fs::read("/webcat.config.json")
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|c| c["default_csp"].as_str().map(str::to_owned)),
+        provenance: Mutex::new(None),
     });
+
+    if let (Some(repo), false) = (sys::cmdline_value("dz.repo="), report.is_empty()) {
+        let (state, report) = (Arc::clone(&state), report.clone());
+        std::thread::spawn(move || loop {
+            // The release may still be building when this image boots: keep asking.
+            match github::fetch(&repo, &report) {
+                Ok(p) => {
+                    *state.provenance.lock().unwrap() = Some(p);
+                    sys::log_remote("stage2: measurement attestation and WEBCAT bundle fetched");
+                    break;
+                }
+                Err(e) => sys::log_remote(&format!("provenance: {e:#}; retrying in 2 min")),
+            }
+            std::thread::sleep(Duration::from_secs(120));
+        });
+    }
 
     if state.endorsements.lock().unwrap().is_empty() && !report.is_empty() {
         let state = Arc::clone(&state);
@@ -202,77 +227,80 @@ fn load_web(dir: &str) -> HashMap<String, (Vec<u8>, &'static str)> {
     let mut out = HashMap::new();
     walk(std::path::Path::new(dir), std::path::Path::new(dir), &mut out);
     if let Some(index) = out.get("/index.html").cloned() {
+        // WEBCAT publishes fallback pages at /.well-known/webcat/hashes/<hash>.
+        use base64::Engine;
+        let h = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&index.0));
+        out.insert(format!("/.well-known/webcat/hashes/{h}"), index.clone());
         out.insert("/".into(), index);
     }
     out
 }
 
+/// Every response carries the WEBCAT CSP (byte-for-byte the manifest's policy).
+fn send<R: Read>(req: tiny_http::Request, r: tiny_http::Response<R>, state: &State) {
+    let r = match &state.csp {
+        Some(csp) => r.with_header(tiny_http::Header::from_bytes(&b"Content-Security-Policy"[..], csp.as_bytes()).unwrap()),
+        None => r,
+    };
+    let _ = req.respond(r);
+}
+
 fn handle(mut req: tiny_http::Request, state: &State, port80: bool) {
     use tiny_http::{Header, Method, Response};
-    let octet = Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap();
-    let json = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap();
+    let ct = |v: &str| Header::from_bytes(&b"Content-Type"[..], v.as_bytes()).unwrap();
+    let json = || ct("application/json");
 
     // Plain :80 only serves ACME challenges and a redirect to HTTPS.
     if port80 {
         let url = req.url().to_owned();
         let token = url.strip_prefix("/.well-known/acme-challenge/");
         let auth = token.and_then(|t| state.acme_tokens.lock().unwrap().get(t).cloned());
-        let _ = match (auth, &state.domain) {
-            (Some(a), _) => req.respond(Response::from_string(a)),
-            (None, Some(d)) => req.respond(
+        match (auth, &state.domain) {
+            (Some(a), _) => send(req, Response::from_string(a), state),
+            (None, Some(d)) => send(
+                req,
                 Response::empty(301)
                     .with_header(Header::from_bytes(&b"Location"[..], format!("https://{d}/").as_bytes()).unwrap()),
+                state,
             ),
-            (None, None) => req.respond(Response::empty(404)),
-        };
+            (None, None) => send(req, Response::empty(404), state),
+        }
         return;
     }
 
     let path = req.url().split('?').next().unwrap_or("").to_owned();
+    let provenance = |i: usize| state.provenance.lock().unwrap().as_ref().map(|p| if i == 0 { p.0.clone() } else { p.1.clone() });
     match (req.method().clone(), path.as_str()) {
-        (Method::Get, p) if state.web.contains_key(p) => {
-            let (body, ct) = &state.web[p];
+        // tiny_http drops the body for HEAD.
+        (Method::Get | Method::Head, p) if state.web.contains_key(p) => {
+            let (body, c) = &state.web[p];
             let r = Response::from_data(body.clone())
-                .with_header(Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()).unwrap())
+                .with_header(ct(c))
                 .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap());
-            let _ = req.respond(r);
+            send(req, r, state);
         }
-        (Method::Get, "/health") => {
-            let _ = req.respond(Response::from_string("ok"));
-        }
+        (Method::Get, "/health") => send(req, Response::from_string("ok"), state),
         (Method::Get, "/attestation") => {
             let mut att = state.att.clone();
             att.certs = state.endorsements.lock().unwrap().clone();
-            let r = Response::from_string(serde_json::to_string(&att).unwrap()).with_header(json);
-            let _ = req.respond(r);
+            send(req, Response::from_string(serde_json::to_string(&att).unwrap()).with_header(json()), state);
         }
+        (Method::Get, "/measurement-attestation.json") => match provenance(0) {
+            Some(b) => send(req, Response::from_string(b).with_header(json()), state),
+            None => send(req, Response::from_string("not fetched yet").with_status_code(503), state),
+        },
+        (Method::Get, "/.well-known/webcat/bundle.json") => match provenance(1) {
+            Some(b) => send(req, Response::from_string(b).with_header(json()), state),
+            None => send(req, Response::from_string("not fetched yet").with_status_code(503), state),
+        },
         (Method::Put | Method::Post, "/convert") => match convert(&mut req, state) {
-            Ok(body) => {
-                let len = body.len();
-                let _ = req.respond(tiny_http::Response::new(
-                    200.into(),
-                    vec![octet],
-                    std::io::Cursor::new(body),
-                    Some(len),
-                    None,
-                ));
-            }
+            Ok(body) => send(req, Response::from_data(body).with_header(ct("application/octet-stream")), state),
             Err(e) => {
                 sys::log_remote(&format!("convert error: {e:#}"));
-                let msg = b"{\"error\":\"conversion failed\"}".to_vec();
-                let len = msg.len();
-                let _ = req.respond(tiny_http::Response::new(
-                    400.into(),
-                    vec![json],
-                    std::io::Cursor::new(msg),
-                    Some(len),
-                    None,
-                ));
+                send(req, Response::from_string("{\"error\":\"conversion failed\"}").with_status_code(400).with_header(json()), state);
             }
         },
-        _ => {
-            let _ = req.respond(Response::from_string("not found").with_status_code(404));
-        }
+        _ => send(req, Response::from_string("not found").with_status_code(404), state),
     }
 }
 

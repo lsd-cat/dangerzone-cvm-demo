@@ -13,6 +13,7 @@
 
 mod acme;
 mod endorse;
+mod github;
 mod serve;
 mod sys;
 

@@ -3,33 +3,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dangerzone in a confidential VM</title>
-<style>
-  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --fg:#e6e8ee; --dim:#8b93a7; --ok:#3ecf8e; --bad:#ff5d5d; --warn:#f5b942; --acc:#7aa2ff; }
-  * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--fg); }
-  header { padding:20px 28px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:14px; }
-  header h1 { font-size:18px; margin:0; font-weight:600; }
-  #badge { margin-left:auto; padding:6px 12px; border-radius:999px; font-size:13px; border:1px solid var(--line); background:none; color:var(--fg); cursor:pointer; }
-  #badge.ok { border-color:var(--ok); color:var(--ok); } #badge.bad { border-color:var(--bad); color:var(--bad); }
-  main { display:grid; grid-template-columns: minmax(320px, 1fr) minmax(380px, 560px); gap:24px; padding:24px 28px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
-  h2 { font-size:15px; margin:0 0 12px; font-weight:600; }
-  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:18px 0 8px; font-weight:600; }
-  .muted { color:var(--dim); font-size:13px; }
-  #drop { border:2px dashed var(--line); border-radius:12px; padding:36px; text-align:center; cursor:pointer; }
-  #drop.over { border-color:var(--acc); } #drop[aria-disabled=true] { opacity:.5; cursor:not-allowed; }
-  .row { display:grid; grid-template-columns:22px 1fr; gap:8px; padding:7px 0; border-top:1px solid var(--line); }
-  .row:first-of-type { border-top:none; }
-  .st { font-weight:700; } .st.ok { color:var(--ok); } .st.bad { color:var(--bad); } .st.warn { color:var(--warn); } .st.run { color:var(--dim); }
-  .row .t { font-weight:500; } .row .d { color:var(--dim); font-size:12.5px; word-break:break-all; }
-  code, .mono { font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .hexdump { background:#0b0d11; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:140px; overflow:auto; white-space:pre-wrap; word-break:break-all; color:#a9b4c9; }
-  a { color:var(--acc); }
-  input[type=text] { width:100%; background:#0b0d11; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:12px ui-monospace, monospace; }
-  #result iframe { width:100%; height:520px; border:1px solid var(--line); border-radius:8px; background:#fff; margin-top:10px; }
-  .btn { display:inline-block; background:var(--acc); color:#0b0d11; padding:7px 14px; border-radius:8px; text-decoration:none; font-weight:600; }
-</style>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <header>
   <h1>Dangerzone in an AMD SEV-SNP confidential VM</h1>
   <button id="badge" type="button">Verifying…</button>
@@ -40,11 +15,11 @@
     <p class="muted">Your document is encrypted in this browser to a key that exists only inside the attested VM. It is converted to pixels in gVisor by the official, signed Dangerzone image, and the pixels come back encrypted to a key only this page holds. The operator, the cloud and the network see ciphertext only.</p>
     <div id="drop" role="button" tabindex="0" aria-disabled="true">Waiting for verification…</div>
     <input id="file" type="file" hidden>
-    <div id="status" class="muted" style="margin-top:12px" aria-live="polite"></div>
+    <div id="status" class="muted" aria-live="polite"></div>
     <div id="traffic" hidden>
       <h3>What the network sees</h3>
       <div class="muted" id="req-meta"></div><div class="hexdump" id="req-hex"></div>
-      <div class="muted" id="resp-meta" style="margin-top:8px"></div><div class="hexdump" id="resp-hex"></div>
+      <div class="muted" id="resp-meta"></div><div class="hexdump" id="resp-hex"></div>
     </div>
     <div id="result"></div>
   </section>

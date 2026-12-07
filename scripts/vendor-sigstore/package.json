@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "Bundles @freedomofpress/sigstore-browser into web/vendor/sigstore-browser.js. Run: npm ci && npm run build",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --format=esm --platform=browser --target=es2022 --legal-comments=inline --outfile=../../web/vendor/sigstore-browser.js"
+  },
+  "devDependencies": {
+    "@freedomofpress/sigstore-browser": "0.3.1",
+    "esbuild": "0.25.11"
+  }
+}

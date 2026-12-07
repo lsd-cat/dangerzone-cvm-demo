@@ -103,7 +103,11 @@ With `dz.domain=` on the measured cmdline (`deploy-cmdline.txt`), the enclave ge
 
 `dz.single_use=0` lets one boot serve many clients; conversions are serialized by the enclave.
 
-Tests: `node tests/hpke.test.mjs <hpke-crate>/test-vectors/origrfc-*.json`, `node tests/sigstore.test.mjs`; `tests/preview.mjs` serves `web/` against any running enclave.
+**Which build is running.** The release workflow attests (Sigstore, its own GitHub identity) every expected launch measurement and both UKIs. At boot the enclave (`dz.repo=` on the cmdline) looks up the attestation for the measurement in its own report via the GitHub API and serves it at `/measurement-attestation.json`; the page verifies it with [sigstore-browser](https://github.com/freedomofpress/sigstore-browser) (vendored, `scripts/vendor-sigstore/`) against `release.yml@refs/heads/main` and shows the commit and release. `#m=<hex>` still pins a measurement by hand.
+
+**WEBCAT.** `webcat.config.json` and `web/.well-known/webcat/enrollment.json` (Sigstore, identity `release.yml@refs/heads/main`, Rekor v2) were made with [webcat-cli](https://github.com/freedomofpress/webcat-cli) `init`. The enclave sends `default_csp` on every response and serves the fallback copy at `/.well-known/webcat/hashes/<hash>`. CI signs the manifest of `web/` and publishes `bundle.json` with the release; the enclave fetches it at boot and serves it at `/.well-known/webcat/bundle.json`. Signatures are not baked into the image, so the measurement stays reproducible.
+
+Tests: `node tests/hpke.test.mjs <hpke-crate>/test-vectors/origrfc-*.json`, `node tests/sigstore.test.mjs`; `tests/preview.mjs` serves `web/` with the WEBCAT CSP against any running enclave.
 
 ## Releases
 

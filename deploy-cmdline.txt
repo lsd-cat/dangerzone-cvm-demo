@@ -1,1 +1,1 @@
-dz.domain=dz.nym.re dz.single_use=0
+dz.domain=dz.nym.re dz.single_use=0 dz.repo=lsd-cat/dangerzone-cvm-demo

@@ -2,6 +2,7 @@ import { appraise } from './attest.js';
 import { verifyImageSignature, verifyLiveEntry, REKOR_URL } from './sigstore.js';
 import { seal, open, generateKeyPair, cat } from './hpke.js';
 import { pixelsToPdf } from './pdf.js';
+import { verifyProvenance, REPO } from './provenance.js';
 import { hex } from './snpverify/index.js';
 
 const te = new TextEncoder();
@@ -59,8 +60,18 @@ async function verify() {
     : policyRow(chainBad.length ? 'bad' : 'ok', `debug ${gp.debug ? 'ALLOWED' : 'off'} · migration agent ${gp.migrateMa ? 'allowed' : 'off'} · SMT ${gp.smt ? 'allowed' : 'off'} · runs at VMPL ${r.vmpl}`);
 
   const m = hex(r.measurement);
-  if (!a.pinned) measRow('bad', `<span class="mono">${m}</span><br>No expected value in the link, so the running code is unknown. Open this page with <code>#m=&lt;expected&gt;</code>.`);
-  else measRow(a.measurementOk ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${a.measurementOk ? 'matches the reproducible build you pinned' : 'DOES NOT match the pinned build'} · variant <b>${esc(a.att.variant)}</b>`);
+  // Expected measurement: the release workflow's Sigstore attestation, or a manual #m= pin.
+  const ciRow = row('g-code', "Built by this repository's CI");
+  if (a.pinned) measRow(a.measurementOk ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${a.measurementOk ? 'matches the value pinned in the link' : 'DOES NOT match the value pinned in the link'} · variant <b>${esc(a.att.variant)}</b>`);
+  try {
+    const { entry, predicate: pr, logIndex } = await verifyProvenance(r.measurement);
+    const gh = `https://github.com/${REPO}`;
+    ciRow('ok', `Sigstore attestation by <a href="${gh}/blob/main/.github/workflows/release.yml" target="_blank" rel="noopener">release.yml</a> on main${logIndex ? ` · Rekor index ${esc(logIndex)}` : ''}<br>commit <a href="${gh}/commit/${esc(pr.commit)}" target="_blank" rel="noopener">${esc(String(pr.commit).slice(0, 12))}</a> · release <a href="${gh}/releases/tag/${esc(pr.release)}" target="_blank" rel="noopener">${esc(pr.release)}</a> · UKI sha256 <span class="mono">${esc(short(String(pr.uki_sha256?.[entry.variant] ?? '')))}</span>`, { gate: !a.pinned });
+    if (!a.pinned) measRow(entry.variant === 'prod' ? 'ok' : 'bad', `<span class="mono">${m}</span><br>${entry.variant === 'prod' ? 'matches' : 'is a DEBUG build (ssh access), not'} the measurement CI attested for ${esc(entry.cpu)}, ${esc(entry.vcpus)} vCPU`);
+  } catch (e) {
+    ciRow(a.pinned ? 'warn' : 'bad', esc(e.message), { gate: !a.pinned });
+    if (!a.pinned) measRow('bad', `<span class="mono">${m}</span><br>No attested build and no <code>#m=</code> pin, so the running code is unknown.`);
+  }
 
   bindRow(a.bindingOk ? 'ok' : 'bad', `REPORT_DATA = SHA-512("dz-snp-enclave/v2/hpke-pubkey" ‖ key)<br>HPKE key <span class="mono">${short(hex(a.enclavePk))}</span> · ${esc(a.att.hpke_suite)}`);
 

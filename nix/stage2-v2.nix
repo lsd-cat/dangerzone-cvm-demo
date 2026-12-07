@@ -35,6 +35,8 @@ pkgs.runCommand "dz-stage2-v2-${variant}"
   cp ${../scripts/isrg-root-x1.pem} root/dzbin/isrg-root-x1.pem
   # Web client + the signed image's cosign/Rekor bundle, served from /web.
   cp -r ${../web} root/web
+  # The enclave sends its default_csp on every response (WEBCAT).
+  cp ${../webcat.config.json} root/webcat.config.json
   chmod -R u+w root/web
 
   # busybox: the only reused tool we add (kernel ops); applets by name.

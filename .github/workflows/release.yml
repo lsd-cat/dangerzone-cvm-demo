@@ -1,5 +1,10 @@
 # Reproducibly build the enclave images and publish them as a release named
-# after the prod UKI's sha256. Anyone can rebuild locally and compare:
+# after the prod UKI's sha256. For a new image it also:
+#  - attests (Sigstore, this workflow's identity) the UKIs and every expected
+#    launch measurement; the enclave fetches the attestation for its own
+#    measurement and browsers verify it, so no measurement has to be pasted.
+#  - signs the WEBCAT manifest of web/ (Sigstore, Rekor v2) and ships bundle.json.
+# Anyone can rebuild locally and compare:
 #   nix build .#uki-v2-prod && sha256sum result/dz-enclave-v2-prod.efi
 name: release
 
@@ -9,7 +14,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write      # create the release
+  id-token: write      # Sigstore signing identity
+  attestations: write  # store the measurement attestation
+
+env:
+  # webcat-cli main, pinned
+  WEBCAT_CLI_REV: 211c6fc686eb2b04e927d43f77b56379901775ac
 
 jobs:
   build:
@@ -28,37 +39,85 @@ jobs:
           nix build .#uki-v2-prod -o prod
           nix build .#uki-v2-debug -o debug
 
-      - name: Measurements
-        run: |
-          {
-            echo "Expected SEV-SNP launch measurements (Onidel OVMF, pinned in nix/measure.nix)."
-            echo "Onidel Premium VPS = EPYC-Milan. (The pinned sev-snp-measure has no EPYC-Turin model.)"
-            echo
-            for type in EPYC-Milan; do
-              for n in 1 2 4 6 8 12 16; do
-                nix run .#measure -- "$n" "$type" \
-                  | awk -v t="$type" -v n="$n" '/^== /{v=$2} /launch measurement/{print t, n "vCPU", v, $NF}'
-              done
-            done
-          } > measurements.txt
-          cat measurements.txt
-
       - name: Collect assets
         run: |
           mkdir out
-          cp prod/dz-enclave-v2-prod.efi debug/dz-enclave-v2-debug.efi prod/serve/*.cpio.zst debug/serve/*.cpio.zst measurements.txt out/
-          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          cp prod/dz-enclave-v2-prod.efi debug/dz-enclave-v2-debug.efi prod/serve/*.cpio.zst debug/serve/*.cpio.zst out/
           echo "TAG=uki-$(sha256sum out/dz-enclave-v2-prod.efi | cut -c1-16)" >> "$GITHUB_ENV"
 
-      - name: Publish release (skipped if this exact image was already released)
+      - name: Skip if this exact image was already released
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "$TAG already released: same bytes as an earlier commit"; exit 0
+            echo "$TAG already released: same bytes as an earlier commit"
+            echo "SKIP=1" >> "$GITHUB_ENV"
           fi
+
+      - name: Measurements
+        if: env.SKIP != '1'
+        run: |
+          for n in 1 2 4 6 8 12 16; do
+            nix run .#measure -- "$n" EPYC-Milan \
+              | awk -v n="$n" '/^== /{v=$2} /launch measurement/{print "EPYC-Milan", n, v, $NF}'
+          done > measurements.raw
+          python3 - <<'EOF'
+          import hashlib, json, os
+          rows = [l.split() for l in open("measurements.raw")]
+          uki = {v: hashlib.sha256(open(f"out/dz-enclave-v2-{v}.efi", "rb").read()).hexdigest() for v in ("prod", "debug")}
+          with open("out/measurements.txt", "w") as f:
+              f.write("Expected SEV-SNP launch measurements (Onidel OVMF pinned in nix/measure.nix).\n")
+              f.write("Onidel Premium VPS = EPYC-Milan; the pinned sev-snp-measure has no EPYC-Turin model.\n\n")
+              for cpu, n, v, m in rows:
+                  f.write(f"{cpu} {n}vCPU {v} {m}\n")
+          # Attestation subjects: SHA-256 of each raw 48-byte measurement (the
+          # enclave and the browser look the attestation up by it), plus the UKIs.
+          with open("subjects.txt", "w") as f:
+              for cpu, n, v, m in rows:
+                  f.write(f"{hashlib.sha256(bytes.fromhex(m)).hexdigest()}  measurement-{cpu}-{n}vcpu-{v}\n")
+              for v, h in uki.items():
+                  f.write(f"{h}  dz-enclave-v2-{v}.efi\n")
+          json.dump({
+              "repository": os.environ["GITHUB_REPOSITORY"], "commit": os.environ["GITHUB_SHA"],
+              "release": os.environ["TAG"], "uki_sha256": uki,
+              "measurements": [{"cpu": cpu, "vcpus": int(n), "variant": v, "measurement": m} for cpu, n, v, m in rows],
+          }, open("predicate.json", "w"), indent=1)
+          EOF
+          cat out/measurements.txt
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: env.SKIP != '1'
+        with:
+          node-version: 22
+
+      - name: WEBCAT manifest (sign with this workflow's identity, Rekor v2)
+        if: env.SKIP != '1'
+        run: |
+          git clone -q https://github.com/freedomofpress/webcat-cli /tmp/webcat-cli
+          git -C /tmp/webcat-cli checkout -q "$WEBCAT_CLI_REV"
+          (cd /tmp/webcat-cli && npm ci --ignore-scripts && npm run build)
+          W="node /tmp/webcat-cli/dist/cli.cjs"
+          E=web/.well-known/webcat/enrollment.json
+          $W manifest generate --type sigstore --config webcat.config.json -d web -o manifest.json
+          $W manifest sign --type sigstore -e "$E" -i manifest.json -o manifest.signed.json
+          $W bundle create -e "$E" -m manifest.signed.json -o out/bundle.json
+          $W manifest verify out/bundle.json
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        if: env.SKIP != '1'
+        with:
+          subject-checksums: subjects.txt
+          predicate-type: https://github.com/lsd-cat/dangerzone-cvm-demo/measurements/v1
+          predicate-path: predicate.json
+
+      - name: Publish release
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && sha256sum * > SHA256SUMS)
           {
-            echo "Reproducible build of \`${GITHUB_SHA}\`."
+            echo "Reproducible build of \`${GITHUB_SHA}\`. UKIs and measurements are attested by this workflow (\`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`)."
             echo
             echo '```'
             cat out/SHA256SUMS

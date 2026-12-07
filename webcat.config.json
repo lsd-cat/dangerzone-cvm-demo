@@ -1,0 +1,11 @@
+{
+  "app": "https://dz.nym.re",
+  "version": "1.0.0",
+  "default_csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://kdsintf.amd.com https://rekor.sigstore.dev https://tuf-repo-cdn.sigstore.dev; frame-src blob:; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "default_index": "index.html",
+  "fallbacks": [
+    "/index.html"
+  ],
+  "wasm": [],
+  "extra_csp": {}
+}
