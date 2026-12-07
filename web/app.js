@@ -9,108 +9,114 @@ const te = new TextEncoder();
 const INFO_REQUEST = te.encode('dz-snp-enclave/v2/request');
 const INFO_RESPONSE = te.encode('dz-snp-enclave/v2/response');
 const $ = (id) => document.getElementById(id);
-const short = (h, n = 16) => (h.length > 2 * n ? `${h.slice(0, n)}…${h.slice(-8)}` : h);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const short = (h, a = 6, b = 4) => (h.length > a + b + 1 ? `${h.slice(0, a)}…${h.slice(-b)}` : h);
+const mono = (s) => `<span class="mono">${esc(s)}</span>`;
+const link = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+const GH = `https://github.com/${REPO}`;
 
-let critical = true; // all checks that gate sending a document
-function row(group, title) {
-  const el = document.createElement('div');
+// One row: status, key, one-line value; details expand on click.
+let critical = true; // false once any gating check fails
+const rows = [];
+function row(group, key) {
+  const el = document.createElement('details');
   el.className = 'row';
-  el.innerHTML = `<span class="st run" aria-label="running">…</span><div><div class="t">${esc(title)}</div><div class="d"></div></div>`;
+  el.dataset.state = 'run';
+  el.innerHTML = `<summary><span class="st run" role="img" aria-label="checking">…</span><span class="k">${esc(key)}</span><span class="v">checking</span></summary><div class="more"></div>`;
   $(group).append(el);
-  return (state, detail, { gate = true } = {}) => {
+  const set = (state, value, details = [], { gate = true } = {}) => {
+    el.dataset.state = state;
     const st = el.querySelector('.st');
     st.className = `st ${state}`;
-    st.textContent = { ok: '✓', bad: '✗', warn: '!' }[state];
-    st.setAttribute('aria-label', { ok: 'passed', bad: 'failed', warn: 'warning' }[state]);
-    el.querySelector('.d').innerHTML = detail;
-    if (state === 'bad' && gate) critical = false;
+    st.textContent = { ok: '✓', bad: '✗', warn: '!', skip: '–' }[state];
+    st.setAttribute('aria-label', { ok: 'passed', bad: 'failed', warn: 'warning', skip: 'not checked' }[state]);
+    el.querySelector('.v').innerHTML = value;
+    el.querySelector('.more').innerHTML = details.length ? `<dl>${details.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>` : '';
+    if ((state === 'bad' || state === 'skip') && gate) critical = false;
   };
+  rows.push({ el, set });
+  return set;
 }
+// The first pending row shows why; the rest are marked as not checked.
+const failPending = (why) => rows.filter((r) => r.el.dataset.state === 'run').forEach((r, i) => (i ? r.set('skip', 'not checked') : r.set('bad', esc(why))));
 
-const expected = new URLSearchParams(location.hash.slice(1)).get('m');
+const R = {
+  report: row('g-hw', 'Report'), amd: row('g-hw', 'Signed'), policy: row('g-hw', 'Policy'),
+  ukiRun: row('g-uki', 'Running'), ukiSig: row('g-uki', 'Signed'), ukiLog: row('g-uki', 'Logged'), ukiNew: row('g-uki', 'Fresh'),
+  dzRun: row('g-dz', 'Running'), dzSig: row('g-dz', 'Signed'), dzLog: row('g-dz', 'Logged'), dzNew: row('g-dz', 'Fresh'),
+  bind: row('g-bind', 'Bound'),
+};
+
+const pinned = new URLSearchParams(location.hash.slice(1)).get('m');
 let session = null; // { enclavePk }, set only once every gating check passed
-let candidate = null;
-let resolveImage; // resolves to att.dangerzone_image once the report verifies, else null
-const verifiedImage = new Promise((r) => { resolveImage = r; });
-let boundImageDigest = null; // att.image_digest, the value hashed into REPORT_DATA
 
-async function verify() {
-  const fetchRow = row('g-hw', 'Attestation report from the VM');
-  const chainRow = row('g-hw', 'Signed by this AMD chip (VCEK → ASK → ARK)');
-  const policyRow = row('g-hw', 'Confidential-VM policy');
-  // Both images get the same three rows: Running, Signed by, Recorded in Rekor.
-  const measRow = row('g-code', 'Running');
-  const bindRow = row('g-enc', 'Encryption key belongs to this VM');
-  let a;
-  try {
-    a = await appraise('', expected);
-  } catch (e) {
-    fetchRow('bad', esc(e.message));
-    resolveImage(null);
-    return;
-  }
+async function verifyHardware() {
+  const a = await appraise('', pinned);
   const r = a.report, ok = a.result.ok, viol = ok ? [] : a.result.violations;
-  fetchRow('ok', `${a.product} · report v${r.version} · VMPL ${r.vmpl} · chip <span class="mono">${short(hex(r.chipId))}</span>`);
-
+  R.report('ok', `${esc(a.product)} · v${r.version} · chip ${mono(short(hex(r.chipId), 4, 4))}`,
+    [['chip id', mono(hex(r.chipId))], ['measurement', mono(hex(r.measurement))], ['TCB', `bl ${a.tcb.bootloader} · tee ${a.tcb.tee} · snp ${a.tcb.snp} · ucode ${a.tcb.microcode}`]]);
   // Failures before the policy stage mean the report is not genuine AMD evidence.
   const chainBad = ok || a.result.stage === 'policy' ? [] : viol;
-  chainRow(chainBad.length ? 'bad' : 'ok',
-    chainBad.length ? esc(chainBad.map((v) => v.message).join('; '))
-      : `AMD root pinned, CRL checked, certificates ${a.endorsementSource} · TCB bl ${a.tcb.bootloader} tee ${a.tcb.tee} snp ${a.tcb.snp} ucode ${a.tcb.microcode} · <a href="${esc(a.vcekUrl)}" target="_blank" rel="noopener">VCEK</a>`);
-
-  // Measurement and key binding get their own rows below.
+  R.amd(chainBad.length ? 'bad' : 'ok', chainBad.length ? esc(chainBad.map((v) => v.message).join('; ')) : 'AMD · VCEK → ASK → ARK',
+    [['root', 'AMD ARK, pinned in this page'], ['revocation', 'CRL checked'], ['certificates', `${esc(a.endorsementSource)} · ${link(a.vcekUrl, 'VCEK')}`]]);
   const polBad = chainBad.length ? [] : viol.filter((v) => !['POLICY_MEASUREMENT_MISMATCH', 'POLICY_REPORT_DATA_MISMATCH'].includes(v.code));
   const gp = r.policy;
-  polBad.length ? policyRow('bad', esc(polBad.map((v) => v.message).join('; ')))
-    : policyRow(chainBad.length ? 'bad' : 'ok', `debug ${gp.debug ? 'ALLOWED' : 'off'} · migration agent ${gp.migrateMa ? 'allowed' : 'off'} · SMT ${gp.smt ? 'allowed' : 'off'} · runs at VMPL ${r.vmpl}`);
-
-  const m = hex(r.measurement);
-  const ciRow = row('g-code', "Signed by this repository's release workflow");
-  const ciLogRow = row('g-code', 'Recorded in the Rekor transparency log');
-  if (a.pinned) measRow(a.measurementOk ? 'ok' : 'bad', `launch measurement <span class="mono">${m}</span><br>${a.measurementOk ? 'matches the value pinned in the link' : 'DOES NOT match the value pinned in the link'} · variant <b>${esc(a.att.variant)}</b>`);
-  try {
-    const { entry, predicate: pr, log } = await verifyProvenance(r.measurement, a.att.build_provenance);
-    const gh = `https://github.com/${REPO}`;
-    if (!a.pinned) measRow(entry.variant === 'prod' ? 'ok' : 'bad', `launch measurement <span class="mono">${m}</span><br>${entry.variant === 'prod' ? 'is' : 'is a DEBUG build (ssh access), not'} the prod build attested for ${esc(entry.cpu)}, ${esc(entry.vcpus)} vCPU · UKI sha256 <span class="mono">${esc(short(String(pr.uki_sha256?.[entry.variant] ?? '')))}</span>`);
-    ciRow('ok', `Sigstore keyless, GitHub identity <a href="${gh}/blob/main/.github/workflows/release.yml" target="_blank" rel="noopener">release.yml</a> on main<br>commit <a href="${gh}/commit/${esc(pr.commit)}" target="_blank" rel="noopener">${esc(String(pr.commit).slice(0, 12))}</a> · release <a href="${gh}/releases/tag/${esc(pr.release)}" target="_blank" rel="noopener">${esc(pr.release)}</a> · reproducible: <code>nix build .#uki-v2-prod</code>`, { gate: !a.pinned });
-    ciLogRow('ok', `${esc(log.origin)} · log index <b>${esc(log.index)}</b>${log.time ? ` · ${esc(log.time)}` : ''}<br>Merkle inclusion proof verified, tree head signed by the log${log.treeSize ? `, size ${esc(log.treeSize)}` : ''}`, { gate: !a.pinned });
-  } catch (e) {
-    ciRow(a.pinned ? 'warn' : 'bad', esc(e.message), { gate: !a.pinned });
-    ciLogRow(a.pinned ? 'warn' : 'bad', 'no verified attestation', { gate: !a.pinned });
-    if (!a.pinned) measRow('bad', `launch measurement <span class="mono">${m}</span><br>No attested build and no <code>#m=</code> pin, so the running code is unknown.`);
-  }
-
-  bindRow(a.bindingOk ? 'ok' : 'bad', `REPORT_DATA = SHA-512("dz-snp-enclave/v3/report-data" ‖ key ‖ image digest)<br>HPKE key <span class="mono">${short(hex(a.enclavePk))}</span> · ${esc(a.att.hpke_suite)}`);
-  boundImageDigest = a.att.image_digest;
-  resolveImage(a.bindingOk && a.result.ok !== false ? a.att.dangerzone_image : null);
-
-  candidate = { enclavePk: a.enclavePk };
+  R.policy(polBad.length || chainBad.length ? 'bad' : 'ok', polBad.length ? esc(polBad.map((v) => v.message).join('; ')) : `VMPL ${r.vmpl} · debug ${gp.debug ? 'ON' : 'off'}`,
+    [['debug', gp.debug ? 'allowed' : 'off'], ['migration agent', gp.migrateMa ? 'allowed' : 'off'], ['SMT', gp.smt ? 'allowed' : 'off'], ['VMPL', String(r.vmpl)]]);
+  R.bind(a.bindingOk ? 'ok' : 'bad', `H(key ‖ image) = report data`,
+    [['scheme', esc(a.att.report_data_scheme)], ['HPKE key', mono(hex(a.enclavePk))], ['image', mono(a.att.image_digest)], ['suite', esc(a.att.hpke_suite)]]);
+  if (!chainBad.length && !polBad.length && a.bindingOk) return a;
+  throw new Error('the hardware report did not verify');
 }
 
-async function verifyDz() {
-  // The image is not in the launch measurement: the measured policy (FPF key,
-  // Rekor key, log-index floor) chose it at boot, and REPORT_DATA binds its digest.
-  const loadedRow = row('g-dz', 'Running');
-  const sigRow = row('g-dz', 'Signed by Freedom of the Press Foundation');
-  const logRow = row('g-dz', 'Recorded in the Rekor transparency log');
-  // Resolved only when the report verified and REPORT_DATA binds att.image_digest.
-  const img = await verifiedImage;
-  if (!img) throw new Error('no verified attestation, so the loaded image is unknown');
-  const isBound = img.digest === boundImageDigest;
-  loadedRow(isBound ? 'ok' : 'bad', `${esc(img.image)}:<b>${esc(img.tag)}</b> <span class="mono">${esc(short(img.digest.slice(7)))}</span><br>${isBound ? 'pulled from FPF\'s registry at boot; this digest is bound in the AMD-signed report' : 'is NOT the digest bound in the report'}`);
-  const s = await verifyImageSignature(img);
-  sigRow(s.payload.ok && s.signature.ok ? 'ok' : 'bad', `cosign, FPF's key (held on hardware tokens), also enforced at boot<br>${esc(s.signature.detail)} · signs ${esc(short(img.digest.slice(7)))}`);
-  const e = img.bundle.Payload;
-  const floorOk = e.logIndex >= img.min_log_index;
-  const base = `rekor.sigstore.dev · log index <b>${e.logIndex}</b> · ${esc(new Date(e.integratedTime * 1000).toISOString())}<br>at or above the rollback floor ${esc(img.min_log_index)} in the measured policy`;
-  if (!(s.entry.ok && s.set.ok && floorOk)) return logRow('bad', `${base}<br>${esc(s.set.detail)}; ${esc(s.entry.detail)}`);
+async function verifyUki(a) {
+  const m = hex(a.report.measurement);
+  if (pinned) R.ukiRun(a.measurementOk ? 'ok' : 'bad', `${mono(short(m))} ${a.measurementOk ? '= #m pin' : '≠ #m pin'}`, [['measurement', mono(m)], ['expected', mono(pinned)]]);
+  let p;
   try {
-    const l = await verifyLiveEntry(img);
-    logRow(l.same.ok && l.inclusion.ok && l.checkpoint.ok ? 'ok' : 'bad', `${base}<br>Merkle inclusion proof verified, tree head signed by the log, size ${esc(l.checkpoint.detail.split('size ').pop())} · <a href="https://search.sigstore.dev/?logIndex=${e.logIndex}" target="_blank" rel="noopener">view</a>`);
-  } catch (err) {
-    logRow('warn', `${base}<br>signed promise verified; could not reach ${esc(REKOR_URL)} for the inclusion proof: ${esc(err.message)}`, { gate: false });
+    p = await verifyProvenance(a.report.measurement, a.att.build_provenance);
+  } catch (e) {
+    for (const s of [R.ukiSig, R.ukiLog, R.ukiNew]) s(pinned ? 'warn' : 'bad', esc(e.message), [], { gate: !pinned });
+    if (!pinned) R.ukiRun('bad', 'unknown build', [['measurement', mono(m)]]);
+    return;
   }
+  const { entry: e, predicate: pr, log } = p;
+  if (!pinned) R.ukiRun(e.variant === 'prod' ? 'ok' : 'bad', `${e.variant === 'prod' ? 'prod' : 'DEBUG'} · ${mono(short(m))}`,
+    [['measurement', mono(m)], ['build', `${esc(e.variant)} · ${esc(e.cpu)} · ${esc(e.vcpus)} vCPU`], ['UKI sha256', mono(pr.uki_sha256?.[e.variant] ?? '')], ['rebuild', '<code>nix build .#uki-v2-prod</code>']]);
+  R.ukiSig('ok', 'CI · keyless',
+    [['identity', link(`${GH}/blob/main/.github/workflows/release.yml`, `${REPO} release.yml @ main`)], ['method', 'Sigstore keyless (GitHub OIDC)'], ['commit', link(`${GH}/commit/${pr.commit}`, String(pr.commit).slice(0, 12))], ['release', link(`${GH}/releases/tag/${pr.release}`, pr.release)]]);
+  R.ukiLog('ok', `Rekor #${esc(log.index)}`,
+    [['log', esc(log.origin)], ['time', esc(log.time ?? 'TSA')], ['proof', `inclusion in a signed tree head of size ${esc(log.treeSize)}`]]);
+  try {
+    const latest = (await (await fetch(`https://api.github.com/repos/${REPO}/releases/latest`)).json()).tag_name;
+    R.ukiNew(latest === pr.release ? 'ok' : 'bad', latest === pr.release ? 'latest release' : `outdated · latest ${esc(latest)}`,
+      [['running', link(`${GH}/releases/tag/${pr.release}`, pr.release)], ['latest', link(`${GH}/releases/latest`, latest ?? '?')]]);
+  } catch (err) {
+    R.ukiNew('warn', 'GitHub unreachable', [['error', esc(err.message)]], { gate: false });
+  }
+}
+
+async function verifyDz(a) {
+  const img = a.att.dangerzone_image;
+  const isBound = img?.digest === a.att.image_digest;
+  R.dzRun(isBound ? 'ok' : 'bad', `${esc(img?.tag)} · ${mono(short(String(img?.digest).slice(7)))}`,
+    [['image', esc(img?.image)], ['digest', mono(img?.digest)], ['loaded', 'pulled at boot, accepted only with FPF\'s signature'], ['bound', isBound ? 'in the report data' : 'NOT in the report data']]);
+  const s = await verifyImageSignature(img);
+  R.dzSig(s.payload.ok && s.signature.ok ? 'ok' : 'bad', 'FPF · key',
+    [['key', esc(s.signature.detail.replace('ECDSA P-256 by FPF key ', ''))], ['method', 'cosign, long-lived key on hardware tokens'], ['enforced', 'at boot by the measured policy, and here']]);
+  const e = img.bundle.Payload;
+  try {
+    if (!(s.entry.ok && s.set.ok)) throw new Error(`${s.set.detail}; ${s.entry.detail}`);
+    const l = await verifyLiveEntry(img);
+    R.dzLog(l.same.ok && l.inclusion.ok && l.checkpoint.ok ? 'ok' : 'bad', `Rekor #${e.logIndex}`,
+      [['log', 'rekor.sigstore.dev'], ['time', esc(new Date(e.integratedTime * 1000).toISOString())], ['proof', `inclusion in a signed tree head of size ${esc(l.checkpoint.detail.split('size ').pop())}`], ['entry', link(`https://search.sigstore.dev/?logIndex=${e.logIndex}`, 'search.sigstore.dev')]]);
+  } catch (err) {
+    const promised = s.entry.ok && s.set.ok;
+    R.dzLog(promised ? 'warn' : 'bad', promised ? `Rekor #${e.logIndex} (promise only)` : esc(err.message), [['note', esc(err.message)], ['log', esc(REKOR_URL)]], { gate: !promised });
+  }
+  const floorOk = e.logIndex >= img.min_log_index;
+  R.dzNew(floorOk ? 'ok' : 'bad', floorOk ? `≥ floor #${esc(img.min_log_index)}` : `below floor #${esc(img.min_log_index)}`,
+    [['log index', esc(e.logIndex)], ['floor', `${esc(img.min_log_index)}, in the measured policy (no rollback)`]]);
 }
 
 function hexdump(b, n = 96) { return hex(b.slice(0, n)).replace(/(.{2})/g, '$1 ').trim() + (b.length > n ? ' …' : ''); }
@@ -165,8 +171,13 @@ function wireDrop() {
 
 wireDrop();
 $('badge').onclick = () => $('panel').scrollIntoView({ behavior: 'smooth' });
-await Promise.all([verify(), verifyDz().catch((e) => { row('g-dz', 'Dangerzone image')('bad', esc(e.message)); })]);
-if (critical && candidate) session = candidate;
+try {
+  const a = await verifyHardware();
+  await Promise.all([verifyUki(a), verifyDz(a)]);
+  if (critical) session = { enclavePk: a.enclavePk };
+} catch (e) {
+  failPending(e.message);
+}
 const badge = $('badge'), drop = $('drop');
 if (session) {
   badge.textContent = '✓ Verified'; badge.className = 'ok';

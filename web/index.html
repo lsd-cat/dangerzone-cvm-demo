@@ -6,31 +6,45 @@
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <header>
-  <h1>Dangerzone in an AMD SEV-SNP confidential VM</h1>
-  <button id="badge" type="button">Verifying…</button>
+  <h1>Dangerzone <span class="dim">in an AMD SEV-SNP confidential VM</span></h1>
+  <button id="badge" type="button" aria-controls="panel">Verifying…</button>
 </header>
 <main>
-  <section class="card">
-    <h2>Convert a document</h2>
-    <p class="muted">Your document is encrypted in this browser to a key that exists only inside the attested VM. It is converted to pixels in gVisor by the official, signed Dangerzone image, and the pixels come back encrypted to a key only this page holds. The operator, the cloud and the network see ciphertext only.</p>
+  <section class="card" aria-labelledby="convert-h">
+    <h2 id="convert-h">Convert a document</h2>
+    <p class="muted">Encrypted in your browser to a key that exists only inside the verified VM. Converted to pixels by FPF's signed Dangerzone image, returned encrypted to this page. Everyone in between sees ciphertext.</p>
     <div id="drop" role="button" tabindex="0" aria-disabled="true">Waiting for verification…</div>
     <input id="file" type="file" hidden>
-    <div id="status" class="muted" aria-live="polite"></div>
+    <p id="status" class="muted" aria-live="polite"></p>
     <div id="traffic" hidden>
       <h3>What the network sees</h3>
-      <div class="muted" id="req-meta"></div><div class="hexdump" id="req-hex"></div>
-      <div class="muted" id="resp-meta"></div><div class="hexdump" id="resp-hex"></div>
+      <p class="muted" id="req-meta"></p><pre class="hexdump" id="req-hex"></pre>
+      <p class="muted" id="resp-meta"></p><pre class="hexdump" id="resp-hex"></pre>
     </div>
     <div id="result"></div>
   </section>
 
-  <aside class="card" id="panel" aria-label="Verification">
-    <h2>Verification</h2>
-    <p class="muted">Every check runs in your browser. Nothing here is taken on the server's word.</p>
-    <h3>Hardware · AMD SEV-SNP</h3><div id="g-hw"></div>
-    <h3>Enclave image (UKI) · Sigstore</h3><div id="g-code"></div>
-    <h3>Dangerzone image · Sigstore</h3><div id="g-dz"></div>
-    <h3>Encryption</h3><div id="g-enc"></div>
+  <aside class="card" id="panel" aria-labelledby="verify-h">
+    <h2 id="verify-h">Verification <span class="dim">· in your browser</span></h2>
+    <section class="block">
+      <h3>Hardware <span class="src">AMD</span></h3>
+      <div id="g-hw"></div>
+    </section>
+    <div class="pair">
+      <section class="block">
+        <h3>Enclave <span class="src">UKI · CI</span></h3>
+        <div id="g-uki"></div>
+      </section>
+      <section class="block">
+        <h3>Dangerzone <span class="src">image · FPF</span></h3>
+        <div id="g-dz"></div>
+      </section>
+    </div>
+    <section class="block">
+      <h3>Binding <span class="src">report data</span></h3>
+      <div id="g-bind"></div>
+    </section>
+    <p class="muted legend">Click a row for details.</p>
   </aside>
 </main>
 <script type="module" src="app.js"></script>
