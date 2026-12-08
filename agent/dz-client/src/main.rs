@@ -7,7 +7,7 @@
 //!                     --in document.docx --out safe.pdf [--product Milan] [--insecure]
 //!
 //! Before any document leaves this machine, the client checks:
-//!   1. report.REPORT_DATA == SHA-512("dz-snp-enclave/v2/hpke-pubkey" || pubkey)
+//!   1. report.REPORT_DATA == SHA-512("dz-snp-enclave/v3/report-data" || pubkey || image digest)
 //!   2. report.measurement == --measurement (the published UKI launch digest)
 //!   3. guest policy has debugging disabled
 //!   4. the report signature chains to the AMD root (VCEK -> ASK -> ARK), from
@@ -245,7 +245,7 @@ fn pixels_to_pdf(data: &[u8]) -> Result<Vec<u8>> {
 
     // PDF object accumulation.
     let mut objs: Vec<Vec<u8>> = Vec::new();
-    let mut alloc = |objs: &mut Vec<Vec<u8>>, body: Vec<u8>| {
+    let alloc = |objs: &mut Vec<Vec<u8>>, body: Vec<u8>| {
         objs.push(body);
         objs.len() // 1-based object number
     };

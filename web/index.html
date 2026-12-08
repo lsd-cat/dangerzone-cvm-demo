@@ -51,8 +51,20 @@
       <h3>Binding <span class="src">report data</span></h3>
       <div id="g-bind"></div>
     </section>
-    <p class="muted legend">Click a row for details.</p>
+    <p class="muted legend">Click a row for details · <button id="explain" type="button" class="linkbtn" aria-haspopup="dialog">How this is verified →</button></p>
   </aside>
+  <dialog id="explainer" aria-labelledby="explainer-h">
+    <header>
+      <h2 id="explainer-h">How this is verified</h2>
+      <div role="tablist" class="tabs">
+        <button role="tab" id="tab-chain" aria-selected="true" aria-controls="pane-chain">Chain</button>
+        <button role="tab" id="tab-raw" aria-selected="false" aria-controls="pane-raw">Raw ⟷ decoded</button>
+      </div>
+      <button id="explainer-close" type="button" class="linkbtn" aria-label="Close">✕</button>
+    </header>
+    <div id="pane-chain" role="tabpanel" aria-labelledby="tab-chain"></div>
+    <div id="pane-raw" role="tabpanel" aria-labelledby="tab-raw" hidden></div>
+  </dialog>
 </main>
 <script type="module" src="app.js"></script>
 </html>

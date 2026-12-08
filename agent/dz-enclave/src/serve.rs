@@ -1,6 +1,6 @@
 //! Stage 2: attestation-bound HPKE endpoint that drives FPF's gVisor sandbox.
 //!
-//! API (behind the operator's reverse proxy):
+//! API (HTTPS on :443 with dz.domain=, plain HTTP on :8080):
 //!   GET /             -> web client (static files from /web, in the image)
 //!   GET /health       -> "ok"
 //!   GET /attestation  -> report + pubkey + AMD certs + Dangerzone image record
@@ -65,7 +65,6 @@ pub fn run() -> Result<()> {
     // Measured knobs: dz.domain= enables HTTPS (Let's Encrypt) for the web
     // client; dz.single_use=0 lets one boot serve many clients in turn.
     let domain = sys::cmdline_value("dz.domain=");
-    let acme_staging = sys::cmdline_value("dz.acme.staging=").as_deref() == Some("1");
     let single_use = sys::cmdline_value("dz.single_use=").as_deref() != Some("0");
 
     // Debug image: start dropbear for operator access (key baked in at build).
@@ -173,7 +172,7 @@ pub fn run() -> Result<()> {
         handles.push(std::thread::spawn(move || {
             // Retry until DNS points here; LE allows 5 failed validations/hour.
             let (chain, key) = loop {
-                match acme::obtain(&domain, acme_staging, &state.acme_tokens) {
+                match acme::obtain(&domain, &state.acme_tokens) {
                     Ok(c) => break c,
                     Err(e) => sys::log_remote(&format!("acme: {e:#}; retrying in 15 min")),
                 }
@@ -182,7 +181,7 @@ pub fn run() -> Result<()> {
             let ssl = tiny_http::SslConfig { certificate: chain.into_bytes(), private_key: key.into_bytes() };
             match tiny_http::Server::https("0.0.0.0:443", ssl) {
                 Ok(s) => {
-                    sys::log_remote(&format!("stage2: HTTPS on :443 for {domain} (staging={acme_staging})"));
+                    sys::log_remote(&format!("stage2: HTTPS on :443 for {domain}"));
                     for h in spawn_workers(s, &state, false) {
                         let _ = h.join();
                     }

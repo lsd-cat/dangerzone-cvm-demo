@@ -14,7 +14,7 @@ http.createServer(async (req, res) => {
       return res.writeHead(r.status, { 'content-type': 'application/json' }).end(Buffer.from(await r.arrayBuffer()));
     } catch (e) { return res.writeHead(502).end(String(e)); }
   }
-  const [root, rel] = path.startsWith('/snpverify/') ? [web, path] : [here, path === '/' ? 'index.html' : path];
+  const [root, rel] = path.startsWith('/snpverify/') || path === '/explain.js' ? [web, path] : [here, path === '/' ? 'index.html' : path];
   const file = normalize(join(root, rel));
   if (!file.startsWith(root)) return res.writeHead(403).end();
   let body;

@@ -1,4 +1,3 @@
 target/
 result*
-.openssl-env
 node_modules/

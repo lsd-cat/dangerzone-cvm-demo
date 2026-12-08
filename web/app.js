@@ -1,9 +1,10 @@
 import { appraise } from './attest.js';
 import { verifyImageSignature, verifyLiveEntry, REKOR_URL } from './sigstore.js';
 import { seal, open, generateKeyPair, cat } from './hpke.js';
-import { pixelsToPdf } from './pdf.js';
+import { pixelsToPdf, pages, pageCanvas } from './pdf.js';
 import { verifyProvenance, REPO } from './provenance.js';
 import { hex } from './snpverify/index.js';
+import { renderChain, renderDecoded } from './explain.js';
 
 const te = new TextEncoder();
 const INFO_REQUEST = te.encode('dz-snp-enclave/v2/request');
@@ -14,6 +15,7 @@ const short = (h, a = 6, b = 4) => (h.length > a + b + 1 ? `${h.slice(0, a)}…$
 const mono = (s) => `<span class="mono">${esc(s)}</span>`;
 const link = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
 const GH = `https://github.com/${REPO}`;
+const PREVIEW_PAGES = 10; // each page is a full-resolution bitmap; cap memory
 
 // One row: status, key, one-line value; details expand on click.
 let critical = true; // false once any gating check fails
@@ -48,11 +50,14 @@ const R = {
 };
 
 const pinned = new URLSearchParams(location.hash.slice(1)).get('m');
+const F = {}; // this boot's values, for the explanation dialog
 let session = null; // { enclavePk }, set only once every gating check passed
 
 async function verifyHardware() {
   const a = await appraise('', pinned);
   const r = a.report, ok = a.result.ok, viol = ok ? [] : a.result.violations;
+  Object.assign(F, { att: a.att, chipId: hex(r.chipId), vmpl: r.vmpl, measurement: hex(r.measurement), pk: hex(a.enclavePk),
+    tcb: `bl ${a.tcb.bootloader} · tee ${a.tcb.tee} · snp ${a.tcb.snp} · ucode ${a.tcb.microcode}` });
   R.report('ok', `${esc(a.product)} · v${r.version} · chip ${mono(short(hex(r.chipId), 4, 4))}`,
     [['chip id', mono(hex(r.chipId))], ['measurement', mono(hex(r.measurement))], ['TCB', `bl ${a.tcb.bootloader} · tee ${a.tcb.tee} · snp ${a.tcb.snp} · ucode ${a.tcb.microcode}`]]);
   // Failures before the policy stage mean the report is not genuine AMD evidence.
@@ -81,6 +86,7 @@ async function verifyUki(a) {
     return;
   }
   const { entry: e, predicate: pr, log } = p;
+  Object.assign(F, { commit: pr.commit, release: pr.release, ukiLog: log.index, vcpus: e.vcpus });
   if (!pinned) R.ukiRun(e.variant === 'prod' ? 'ok' : 'bad', `${e.variant === 'prod' ? 'prod' : 'DEBUG'} · ${mono(short(m))}`,
     [['measurement', mono(m)], ['build', `${esc(e.variant)} · ${esc(e.cpu)} · ${esc(e.vcpus)} vCPU`], ['UKI sha256', mono(pr.uki_sha256?.[e.variant] ?? '')], ['rebuild', '<code>nix build .#uki-v2-prod</code>']]);
   R.ukiSig('ok', 'CI · keyless',
@@ -99,6 +105,7 @@ async function verifyUki(a) {
 async function verifyDz(a) {
   const img = a.att.dangerzone_image;
   const isBound = img?.digest === a.att.image_digest;
+  Object.assign(F, { image: `${img?.image}:${img?.tag}`, digest: img?.digest, dzLog: img?.bundle?.Payload?.logIndex, floor: img?.min_log_index });
   R.dzRun(isBound ? 'ok' : 'bad', `${esc(img?.tag)} · ${mono(short(String(img?.digest).slice(7)))}`,
     [['image', esc(img?.image)], ['digest', mono(img?.digest)], ['loaded', 'pulled at boot, accepted only with FPF\'s signature'], ['bound', isBound ? 'in the report data' : 'NOT in the report data']]);
   const s = await verifyImageSignature(img);
@@ -187,13 +194,17 @@ async function convert(file) {
     $('resp-meta').textContent = `← ${kb(body.length)} of HPKE ciphertext, sealed to this page's one-time key, after ${((performance.now() - t0) / 1000).toFixed(1)} s`;
     $('resp-hex').textContent = hexdump(body);
     s.go('decrypt');
-    const pdf = pixelsToPdf(await open(reply, INFO_RESPONSE, enc, body));
+    const pixels = await open(reply, INFO_RESPONSE, enc, body);
+    const pdf = pixelsToPdf(pixels);
     s.meta('decrypt', `${kb(pdf.size)} PDF, pixels only`);
     s.done();
     const url = URL.createObjectURL(pdf);
     const out = name.replace(/\.[^.]+$/, '') + '-safe.pdf';
-    // No inline preview: framing a blob: would need frame-src blob:, which WEBCAT only accepts with a sandbox.
-    $('result').innerHTML = `<p><a class="btn" href="${url}" download="${esc(out)}">Download ${esc(out)}</a></p>`;
+    $('result').innerHTML = `<p><a class="btn" href="${url}" download="${esc(out)}">Download ${esc(out)}</a></p><div id="preview" aria-label="Preview of the sanitized pages"></div>`;
+    // Preview from the pixels themselves (no frame: WEBCAT only allows frame-src blob: with a sandbox).
+    const all = pages(pixels), shown = all.slice(0, PREVIEW_PAGES);
+    for (const pg of shown) { const c = await pageCanvas(pg); c.setAttribute('role', 'img'); c.setAttribute('aria-label', `page ${all.indexOf(pg) + 1}`); $('preview').append(c); }
+    if (all.length > shown.length) $('preview').insertAdjacentHTML('beforeend', `<p class="muted">First ${shown.length} of ${all.length} pages shown; the download has all.</p>`);
   } catch (e) {
     s.fail();
     status.textContent = `Failed: ${e.message}`;
@@ -213,7 +224,29 @@ function wireDrop() {
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); if (enabled() && e.dataTransfer.files[0]) convert(e.dataTransfer.files[0]); };
 }
 
+function wireExplainer() {
+  const dlg = $('explainer');
+  const show = async (tab) => {
+    for (const t of ['chain', 'raw']) {
+      $(`tab-${t}`).setAttribute('aria-selected', String(t === tab));
+      $(`pane-${t}`).hidden = t !== tab;
+    }
+    if (tab === 'raw' && !$('pane-raw').childElementCount && F.att) await renderDecoded(F.att, $('pane-raw'));
+  };
+  $('explain').onclick = () => {
+    if (F.att) renderChain(F, $('pane-chain'));
+    else $('pane-chain').innerHTML = '<p class="muted">The attestation has not been fetched yet.</p>';
+    dlg.showModal();
+    show('chain');
+  };
+  $('tab-chain').onclick = () => show('chain');
+  $('tab-raw').onclick = () => show('raw');
+  $('explainer-close').onclick = () => dlg.close();
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); }; // click on the backdrop
+}
+
 wireDrop();
+wireExplainer();
 $('badge').onclick = () => $('panel').scrollIntoView({ behavior: 'smooth' });
 try {
   const a = await verifyHardware();

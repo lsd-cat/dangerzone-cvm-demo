@@ -4,8 +4,8 @@ body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,
 header { padding:14px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; }
 h1 { font-size:16px; margin:0; } .dim { color:var(--dim); font-weight:400; }
 main { padding:16px 24px; display:grid; gap:12px; }
-.row { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); gap:0 16px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
-.row h2 { grid-column:1 / -1; font:600 13px var(--mono); margin:0 0 8px; color:var(--acc); }
+.xrow { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); gap:0 16px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+.xrow h2 { grid-column:1 / -1; font:600 13px var(--mono); margin:0 0 8px; color:var(--acc); }
 .raw, .dec { min-width:0; }
 .raw details summary { cursor:pointer; }
 pre, code { font:12px/1.45 var(--mono); white-space:pre-wrap; word-break:break-all; }
