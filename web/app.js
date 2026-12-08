@@ -192,7 +192,8 @@ async function convert(file) {
     s.done();
     const url = URL.createObjectURL(pdf);
     const out = name.replace(/\.[^.]+$/, '') + '-safe.pdf';
-    $('result').innerHTML = `<p><a class="btn" href="${url}" download="${esc(out)}">Download ${esc(out)}</a></p><iframe src="${url}" title="Sanitized PDF preview"></iframe>`;
+    // No inline preview: framing a blob: would need frame-src blob:, which WEBCAT only accepts with a sandbox.
+    $('result').innerHTML = `<p><a class="btn" href="${url}" download="${esc(out)}">Download ${esc(out)}</a></p>`;
   } catch (e) {
     s.fail();
     status.textContent = `Failed: ${e.message}`;

@@ -95,6 +95,12 @@ jobs:
           (cd /tmp/webcat-cli && npm ci --ignore-scripts && npm run build)
           W="node /tmp/webcat-cli/dist/cli.cjs"
           E=web/.well-known/webcat/enrollment.json
+          # The extension may run a newer validator than webcat-cli pins; check the CSP with the latest.
+          (cd /tmp && npm install --no-save --ignore-scripts @freedomofpress/webcat@latest >/dev/null && node --input-type=module -e "
+            import { cspErrors } from '@freedomofpress/webcat/webcat/validators';
+            import { readFileSync } from 'node:fs';
+            const e = cspErrors(JSON.parse(readFileSync('$GITHUB_WORKSPACE/webcat.config.json')).default_csp);
+            if (e.length) { console.error(e.map((x) => x.message).join('\\n')); process.exit(1); }" )
           $W manifest generate --type sigstore --config webcat.config.json -d web -o manifest.json
           $W manifest sign --type sigstore -e "$E" -i manifest.json -o manifest.signed.json
           $W bundle create -e "$E" -m manifest.signed.json -o out/bundle.json
