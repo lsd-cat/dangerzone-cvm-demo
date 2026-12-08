@@ -1,7 +1,7 @@
 // Explanation of the attestation chain, and every field of /attestation
 // decoded side by side (raw ⟷ decoded), recursively unwrapping base64, JSON,
 // PEM, DER and the SEV-SNP report. Display only: app.js does the verifying.
-import { parseReport, parseCertificate, parseCrl, hex, fromBase64 } from './snpverify/index.js';
+import { parseReport, parseCertificate, parseCrl, hex, fromBase64, SnpVerifier, embeddedRoots, verifyReportSignature, webCrypto, productFromCpuid } from './snpverify/index.js';
 import { decodeTcb } from './snpverify/report.js';
 
 const td = new TextDecoder();
@@ -17,8 +17,17 @@ const OIDS = {
   '1.3.6.1.4.1.11129.2.4.2': 'CT precertificate SCTs',
   '1.3.6.1.4.1.3704.1.1': 'AMD structVersion', '1.3.6.1.4.1.3704.1.2': 'AMD productName', '1.3.6.1.4.1.3704.1.3.1': 'AMD blSPL', '1.3.6.1.4.1.3704.1.3.2': 'AMD teeSPL', '1.3.6.1.4.1.3704.1.3.3': 'AMD snpSPL', '1.3.6.1.4.1.3704.1.3.8': 'AMD ucodeSPL', '1.3.6.1.4.1.3704.1.4': 'AMD hwID',
 };
-// Extension values are DER; skip SEQUENCE/string/URI headers, then show text if printable, else hex.
+const ALGS = {
+  '1.2.840.113549.1.1.10': 'RSA-PSS', '1.2.840.113549.1.1.1': 'RSA', '1.2.840.10045.2.1': 'EC',
+  '1.2.840.10045.4.3.2': 'ECDSA with SHA-256', '1.2.840.10045.4.3.3': 'ECDSA with SHA-384',
+  '1.3.132.0.34': 'P-384', '1.2.840.10045.3.1.7': 'P-256',
+};
+const alg = (oid) => (ALGS[oid] ? `${ALGS[oid]} <span class="dim">${oid}</span>` : esc(oid));
+
+// Extension values are DER: a small INTEGER is shown as a number; otherwise skip
+// SEQUENCE/string/URI headers and show text if printable, else hex.
 function extValue(v) {
+  if (v[0] === 0x02 && v[1] === v.length - 2 && v.length <= 6) return String(v.slice(2).reduce((n, b) => n * 256 + b, 0));
   let i = 0;
   while (i < v.length - 1 && [0x30, 0x04, 0x0c, 0x13, 0x16, 0x86].includes(v[i])) { i++; i += v[i] & 0x80 ? 1 + (v[i] & 0x7f) : 1; }
   const body = v.slice(i);
@@ -37,8 +46,8 @@ function certView(der, label = 'X.509 certificate') {
     const ext = [...c.extensions.values()].map((e) => [OIDS[e.oid] ?? e.oid, extValue(e.value)]);
     return `<div class="kind">${esc(label)}</div>` + table([
       ['subject CN', esc(c.subjectCN || c.subjectName.o)], ['serial', `<code>${hex(c.serial)}</code>`],
-      ['valid', `${date(c.notBefore)} → ${date(c.notAfter)}`], ['key', esc(c.spkiAlgorithm + (c.spkiCurve ? ` / ${c.spkiCurve}` : ''))],
-      ['signature alg', esc(c.signatureAlgorithm.oid)], ...ext,
+      ['valid', `${date(c.notBefore)} → ${date(c.notAfter)}`], ['key', alg(c.spkiAlgorithm) + (c.spkiCurve ? ` · ${alg(c.spkiCurve)}` : '')],
+      ['signature alg', alg(c.signatureAlgorithm.oid)], ...ext,
     ]);
   } catch (e) {
     try {
@@ -119,9 +128,57 @@ async function bindingCheck(a) {
 }
 
 
+const sha256 = async (b) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', b)));
+const ok = (b, yes, no = yes) => `<span class="${b ? 'okc' : 'badc'}">${b ? '✓' : '✗'} ${b ? yes : no}</span>`;
+
+/** ARK → ASK → VCEK → report, each link with what was checked. Re-runs snpverify's checks for display. */
+async function amdChain(a) {
+  const der = Object.fromEntries((a.certs ?? []).map((c) => [c.kind, fromBase64(c.der_b64)]));
+  if (!der.VCEK || !der.ASK || !der.ARK) return '<div class="kind bad">the VM served no AMD certificates</div>';
+  const rb = fromBase64(a.report_b64), r = parseReport(rb);
+  if (!r.ok) return `<div class="kind bad">${esc(r.error.message)}</div>`;
+  const rep = r.value;
+  const product = (rep.cpuid && productFromCpuid(rep.cpuid.family, rep.cpuid.model)) || 'Milan';
+  const pinned = embeddedRoots(product);
+  const [ark, ask, vcek] = [der.ARK, der.ASK, der.VCEK].map(parseCertificate);
+  const fps = await Promise.all([der.ARK, der.ASK, der.VCEK].map(sha256));
+  const pinnedFps = pinned ? await Promise.all([pinned.ark, pinned.ask].map(sha256)) : [];
+  const chain = await new SnpVerifier().verifyChain({ leaf: der.VCEK, intermediate: der.ASK, root: der.ARK, crl: der.CRL, now: Math.floor(Date.now() / 1000) });
+  const ek = chain.ok ? chain.value.leaf : null;
+  const sig = ek ? await verifyReportSignature(rep, ek, webCrypto) : { ok: false };
+  let tcb = null;
+  try { tcb = decodeTcb(rep.reportedTcb, 'v0'); } catch { /* other layouts */ }
+  const tcbMatch = ek && tcb && ['bootloader', 'tee', 'snp', 'microcode'].every((k) => ek.tcb[k] === tcb[k]);
+  const hwMatch = ek?.hwid && hex(ek.hwid) === hex(rep.chipId.slice(0, ek.hwid.length));
+  const issuerOf = (c) => [ark, ask, vcek].find((x) => hex(x.subject) === hex(c.issuer))?.subjectCN ?? '?';
+  const crl = der.CRL ? parseCrl(der.CRL) : null;
+  const card = (title, c, fp, checks) => `<div class="link"><div class="kind">${title}</div>${table([
+    ['subject → issuer', `${esc(c.subjectCN)} → ${esc(issuerOf(c))}`],
+    ['sha256', `<code>${fp}</code>`],
+    ['key', alg(c.spkiAlgorithm) + (c.spkiCurve ? ` · ${alg(c.spkiCurve)}` : '')],
+    ['signed with', alg(c.signatureAlgorithm.oid)],
+    ['valid', `${date(c.notBefore)} → ${date(c.notAfter)}`],
+    ['checks', checks.join('<br>')],
+  ])}</div>`;
+  const arrow = (t) => `<div class="arrow">↓ ${t}</div>`;
+  return `<section class="amd"><h3>AMD chain (${esc(product)})</h3>` +
+    (chain.ok ? '' : `<div class="kind bad">${esc(chain.error.message)}</div>`) +
+    card('ARK · AMD root key', ark, fps[0], [ok(fps[0] === pinnedFps[0], `identical to the ${esc(product)} root pinned in this page`, 'NOT the pinned root'), ok(chain.ok, 'self-signed, signature valid')]) +
+    arrow('signs (RSA-PSS, SHA-384)') +
+    card('ASK · AMD SEV key', ask, fps[1], [ok(chain.ok, 'signature by the ARK valid'), ok(fps[1] === pinnedFps[1], 'identical to AMD\'s published ASK', 'differs from the published ASK'), crl ? ok(chain.ok, `not revoked (CRL ${date(crl.thisUpdate)} → ${crl.nextUpdate ? date(crl.nextUpdate) : '?'}, ${crl.revokedSerials.length} revoked, signed by the ARK)`) : '<span class="badc">no CRL</span>']) +
+    arrow('signs (RSA-PSS, SHA-384)') +
+    card(`VCEK · this chip's key${ek ? ` (${esc(ek.productName)})` : ''}`, vcek, fps[2], [ok(chain.ok, 'signature by the ASK valid'),
+      ok(hwMatch, 'hwID = chip id in the report', 'hwID differs from the report'),
+      ok(tcbMatch, `issued for TCB ${ek ? `bl ${ek.tcb.bootloader} · tee ${ek.tcb.tee} · snp ${ek.tcb.snp} · ucode ${ek.tcb.microcode}` : '?'} = the report's reported TCB`, 'TCB differs from the report')]) +
+    arrow('signs (ECDSA P-384, SHA-384)') +
+    `<div class="link"><div class="kind">Attestation report</div>${table([['checks', ok(sig.ok, 'signature by the VCEK valid over bytes 0x000–0x29F')], ['measurement', `<code>${hex(rep.measurement)}</code>`], ['chip id', `<code>${hex(rep.chipId)}</code>`]])}</div>` +
+    '</section>';
+}
+
 /** Every field of the attestation document, raw on the left, decoded on the right. */
 export async function renderDecoded(a, container) {
   container.replaceChildren();
+  try { container.insertAdjacentHTML('beforeend', await amdChain(a)); } catch (e) { container.insertAdjacentHTML('beforeend', `<div class="kind bad">AMD chain: ${esc(e.message)}</div>`); }
   const order = ['protocol', 'variant', 'report_b64', 'public_key_b64', 'hpke_suite', 'report_data_scheme', 'image_digest', 'certs', 'dangerzone_image', 'build_provenance'];
   const keys = [...order.filter((k) => k in a), ...Object.keys(a).filter((k) => !order.includes(k))];
   for (const k of keys) {

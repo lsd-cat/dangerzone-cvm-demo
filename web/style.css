@@ -95,3 +95,8 @@ h3 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(-
 #pane-raw .nest { border-left:2px solid var(--line); padding-left:8px; margin:4px 0; }
 #pane-raw .kind { font-size:11.5px; color:var(--dim); margin:2px 0 4px; text-transform:uppercase; letter-spacing:.04em; }
 #pane-raw .kind.ok { color:var(--ok); } #pane-raw .kind.bad { color:var(--bad); }
+#pane-raw .amd { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+#pane-raw .amd h3 { margin:0 0 8px; }
+#pane-raw .amd .link { border:1px solid var(--line); border-radius:8px; padding:8px 10px; background:#0f1218; }
+#pane-raw .amd .arrow { color:var(--dim); font:12px var(--mono); padding:6px 0 6px 14px; }
+.okc { color:var(--ok); } .badc { color:var(--bad); }
